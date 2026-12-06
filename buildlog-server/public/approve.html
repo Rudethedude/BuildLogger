@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Report for approval</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+  :root {
+    --ink: #1b1b1b; --soft: #5a5349; --paper: #ffffff; --page: #eceae5;
+    --rebar: #e8500a; --line: rgba(27,27,27,0.14); --ok: #15803d;
+    --ui: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  /* .state is display:flex, which beats the hidden attribute on its own. */
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--page); color: var(--ink); font-family: var(--ui);
+    line-height: 1.5; -webkit-text-size-adjust: 100%;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+  .top {
+    background: #141821; color: #f3f1ec; padding: 14px 16px;
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  }
+  .top b { font-size: 1rem; letter-spacing: 0.3px; }
+  .top span { font-size: 0.82rem; color: #b9b5ad; }
+  .note {
+    background: #fff6ef; border-bottom: 1px solid var(--line);
+    padding: 12px 16px; font-size: 0.88rem; color: var(--soft);
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 16px; }
+  .sheet {
+    background: var(--paper); border-radius: 6px; padding: 22px;
+    box-shadow: 0 2px 18px rgba(0,0,0,0.12);
+  }
+  /* The document brings its own rules with it; this is only the paper it sits
+     on. A page built for 8.5in does not fit a phone, so it scales down as one
+     piece rather than reflowing into something the owner never saw. */
+  .bl-doc { width: 760px; transform-origin: top left; }
+  .bl-doc img { max-width: 100%; }
+  #docWrap { overflow: hidden; }
+  .state {
+    display: flex; gap: 10px; align-items: flex-start;
+    background: #eaf7ee; border: 1px solid #bfe3cb; border-radius: 8px;
+    padding: 12px 14px; margin-bottom: 14px; font-size: 0.92rem; color: #14532d;
+  }
+  .state b { display: block; }
+  .bar {
+    position: fixed; left: 0; right: 0; bottom: 0; background: var(--paper);
+    border-top: 1px solid var(--line); padding: 12px 16px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    display: flex; gap: 10px; align-items: center; justify-content: flex-end;
+    box-shadow: 0 -2px 16px rgba(0,0,0,0.08);
+  }
+  .bar .who { margin-right: auto; font-size: 0.82rem; color: var(--soft); }
+  button, input {
+    font: inherit; font-family: var(--ui);
+  }
+  .btn {
+    min-height: 48px; padding: 0 20px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .btn.primary { background: var(--rebar); border-color: var(--rebar); color: #141414; font-weight: 600; }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  dialog::backdrop { background: rgba(0,0,0,0.45); }
+  dialog {
+    border: none; border-radius: 12px; padding: 20px; max-width: 420px; width: calc(100% - 32px);
+    color: var(--ink);
+  }
+  dialog h2 { margin: 0 0 6px; font-size: 1.1rem; }
+  dialog p { margin: 0 0 14px; font-size: 0.9rem; color: var(--soft); }
+  label { display: block; font-size: 0.82rem; color: var(--soft); margin-bottom: 4px; }
+  input[type=text] {
+    width: 100%; min-height: 46px; padding: 0 12px; margin-bottom: 12px;
+    border: 1px solid #b9b3aa; border-radius: 8px; background: #fff; color: var(--ink);
+  }
+  input[type=text]:focus-visible, .btn:focus-visible { outline: 2px solid #1f6feb; outline-offset: 2px; }
+  .err { color: #a3230c; font-size: 0.86rem; margin-bottom: 10px; }
+  .foot { padding: 18px 16px 8px; text-align: center; font-size: 0.78rem; color: var(--soft); }
+  /* The document arrives with its own classes; these give it paper manners. */
+  .sheet img { max-width: 100%; height: auto; }
+  .sheet table { width: 100%; border-collapse: collapse; }
+  @media print {
+    .top, .note, .bar, .foot { display: none !important; }
+    body { background: #fff; padding: 0; }
+    .sheet { box-shadow: none; padding: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="top">
+    <b id="company">BuildLogger</b>
+    <span id="heading">Report for approval</span>
+  </div>
+  <div class="note" id="intro">Read it through. If it looks right, press Approve and type your name.</div>
+  <div class="wrap">
+    <div id="state" class="state" hidden></div>
+    <div class="sheet" id="sheet"><div id="docWrap">Loading the report…</div></div>
+    <div class="foot">Sent with BuildLogger. This link shows one report and nothing else.</div>
+  </div>
+
+  <div class="bar" id="bar" hidden>
+    <span class="who" id="who"></span>
+    <button type="button" class="btn" id="printBtn">Print</button>
+    <button type="button" class="btn primary" id="approveBtn">Approve</button>
+  </div>
+
+  <dialog id="dlg">
+    <h2>Approve this report</h2>
+    <p>Your name and the time are recorded on the report. Nothing else is collected.</p>
+    <div class="err" id="err" hidden></div>
+    <label for="nm">Your name</label>
+    <input type="text" id="nm" autocomplete="name" maxlength="120" placeholder="e.g. Dana Parker">
+    <label for="nt">Anything to add (optional)</label>
+    <input type="text" id="nt" maxlength="200" placeholder="Optional">
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px">
+      <button type="button" class="btn" id="cancelBtn">Cancel</button>
+      <button type="button" class="btn primary" id="confirmBtn">Approve</button>
+    </div>
+  </dialog>
+
+  <style id="docCSS"></style>
+  <script src="/approve.js"></script>
+</body>
+</html>

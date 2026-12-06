@@ -1,0 +1,82 @@
+# Render blueprint for the BuildLogger server.
+#
+#   Render dashboard → New → Blueprint → pick the repo holding buildlog-server/.
+#   Fill in every value marked sync: false when Render asks; nothing secret is
+#   stored in this file.
+#
+# Once it is live, put the service URL in three places:
+#   1. PUBLIC_URL below (Stripe's return links and invite links are built from it)
+#   2. BUILDLOG_SERVER_URL in public/index.html, then `node tools/sync.js` and
+#      `npx cap sync` in buildlog-app/ — that is what the iOS/Android apps call
+#   3. Stripe dashboard → Webhooks → <URL>/api/stripe/webhook (events listed in
+#      README.md), and copy the signing secret into STRIPE_WEBHOOK_SECRET
+
+services:
+  - type: web
+    name: buildlogger
+    runtime: node
+    # A persistent disk needs a paid instance. The SQLite database (accounts,
+    # every project's data) lives on it; without one, each deploy or restart
+    # would start from an empty database.
+    plan: starter
+    rootDir: buildlog-server
+    buildCommand: npm ci
+    startCommand: node server.js
+    # 200 when up or merely "maintenance due", 503 only when something has
+    # actually failed, so Render restarts the service for real faults only.
+    healthCheckPath: /api/health
+    disk:
+      name: buildlogger-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_VERSION
+        value: "26"            # node:sqlite needs Node 22.13+; tested on 26
+      - key: DATA_DIR
+        value: /var/data       # the database (and photos, if R2 is not set)
+      - key: PUBLIC_URL
+        sync: false            # e.g. https://buildlogger.onrender.com or your domain
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: HEALTH_TOKEN
+        generateValue: true    # /api/health?token=… shows the detailed checks
+
+      # Cloudflare R2: photos and videos. Leave unset to keep them on the disk.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+
+      # Stripe billing. Leave unset and nothing is charged (see README.md).
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_FEE_CREW
+        sync: false
+      - key: STRIPE_PRICE_SEAT_CREW
+        sync: false
+      - key: STRIPE_PRICE_FEE_COMPANY
+        sync: false
+      - key: STRIPE_PRICE_SEAT_COMPANY
+        sync: false
+      - key: STRIPE_PRICE_FEE_ENTERPRISE
+        sync: false
+      - key: STRIPE_PRICE_SEAT_ENTERPRISE
+        sync: false
+      - key: STRIPE_PRICE_STORAGE
+        sync: false
+
+      # Optional: email invites (otherwise invite links still work, just not emailed)
+      - key: SMTP_URL
+        sync: false
+      - key: SMTP_FROM
+        sync: false

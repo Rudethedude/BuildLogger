@@ -1,0 +1,3069 @@
+// ============================================================================
+// BuildLog Server — accounts, data sync, snapshots/recovery, admin API
+// ----------------------------------------------------------------------------
+// Run:      node server.js          (default port 3000, override with PORT=)
+// Data:     ./data/buildlog.db      (SQLite — back this file up and you have
+//                                    every customer's data)
+// Admin:    credentials are printed on first boot and saved to
+//           ./data/ADMIN_CREDENTIALS.txt — change the password after login.
+// ============================================================================
+
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+const { makeR2 } = require('./lib/r2');
+
+const PORT = process.env.PORT || 3000;
+// Override with DATA_DIR to put the database and photo files somewhere else —
+// a mounted volume in production, or a separate directory per instance when
+// running more than one copy against the same checkout.
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, 'data');
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'buildlog.db'));
+
+// ── Schema ──────────────────────────────────────────────────────────────────
+db.exec(`
+  CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    pass_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'customer',
+    created_at TEXT NOT NULL,
+    last_seen TEXT
+  );
+  CREATE TABLE IF NOT EXISTS states (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    data TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'auto',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_snap_acct ON snapshots(account_id, created_at);
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    created_at TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS blobs (
+    id TEXT NOT NULL,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    mime TEXT NOT NULL DEFAULT 'image/jpeg',
+    bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, id)
+  );
+  CREATE TABLE IF NOT EXISTS shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    token TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL,
+    report_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    project_name TEXT NOT NULL DEFAULT '',
+    html TEXT NOT NULL,
+    css TEXT NOT NULL DEFAULT '',
+    blob_ids TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    viewed_at TEXT,
+    view_count INTEGER NOT NULL DEFAULT 0,
+    approved_at TEXT,
+    approved_name TEXT DEFAULT '',
+    approved_note TEXT DEFAULT '',
+    revoked INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS shares_account ON shares(account_id);
+  CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    token TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL,
+    project_name TEXT NOT NULL DEFAULT '',
+    phase_id TEXT,
+    phase_name TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_inv_acct ON invites(account_id);
+  CREATE TABLE IF NOT EXISTS invite_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    invite_id INTEGER NOT NULL REFERENCES invites(id),
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    applied INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_invup_acct ON invite_uploads(account_id, applied);
+`);
+// Column migrations for databases created before these columns existed
+try { db.exec(`ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'crew'`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN storage_blocks INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN quota_notified INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+try { db.exec(`ALTER TABLE shares ADD COLUMN css TEXT NOT NULL DEFAULT ''`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN trial_ends TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN card_json TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'`); } catch (e) {}
+// Stripe links an account to a customer and a subscription. sub_status mirrors
+// what Stripe reports; nothing here is the source of truth for money.
+try { db.exec(`ALTER TABLE accounts ADD COLUMN field_code TEXT`); } catch (e) {}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS field_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    token TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen TEXT,
+    photos_sent INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_fielddev_acct ON field_devices(account_id);
+`);
+try { db.exec(`ALTER TABLE accounts ADD COLUMN stripe_customer_id TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN stripe_sub_id TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN sub_status TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN sub_period_end TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN sub_cancel_at_period_end INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+// Why someone left, in their own words. Worth more than any dashboard metric,
+// and it is the only reason the cancel form asks anything at all.
+try { db.exec(`ALTER TABLE accounts ADD COLUMN cancel_reason TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN cancel_requested_at TEXT`); } catch (e) {}
+// Dead since graduated pricing: there is no seat allowance to go over, so
+// there is no overage clock either. The columns stay because databases in the
+// field have them and SQLite would rather not drop a column; nothing reads
+// them. Delete these four lines once no deployment predates 14.5.
+try { db.exec(`ALTER TABLE accounts ADD COLUMN extra_seats INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN seats_over_since TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN seats_added_at TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN seats_added_n INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+// Graduated pricing: every person is billed, so there is no overage to track.
+// What matters instead is the headcount the last invoice was raised on, and
+// whether anyone has joined since.
+try { db.exec(`ALTER TABLE accounts ADD COLUMN billed_people INTEGER`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN people_added_since TEXT`); } catch (e) {}
+try { db.exec(`ALTER TABLE accounts ADD COLUMN people_notified_at TEXT`); } catch (e) {}
+// The crew member's name, normalised, so one person is one seat however many
+// times they sign in or change handset.
+try { db.exec(`ALTER TABLE field_devices ADD COLUMN name_key TEXT`); } catch (e) {}
+try { db.exec(`UPDATE field_devices SET name_key = LOWER(TRIM(name)) WHERE name_key IS NULL`); } catch (e) {}
+
+// People who sign in to this company's account with their own email. The owner
+// is the accounts row itself and is not listed here. A 'member' holds a seat
+// and works in the app; a 'sub' is an Enterprise-only outside contractor who
+// can see photos on the projects they are given and change nothing.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    pass_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'member',
+    projects TEXT NOT NULL DEFAULT '[]',
+    invite_token TEXT,
+    invited_at TEXT,
+    accepted_at TEXT,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_seen TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_member_email_lookup ON members(account_id, email);
+  CREATE INDEX IF NOT EXISTS idx_member_acct ON members(account_id);
+`);
+try { db.exec(`ALTER TABLE sessions ADD COLUMN member_id INTEGER`); } catch (e) {}
+// One roster, so a person is a person: what they do, how to reach them, and
+// what new jobs give them. The old Default Crew list lived only in the browser;
+// these columns are where it moved to.
+try { db.exec(`ALTER TABLE members ADD COLUMN title TEXT NOT NULL DEFAULT ''`); } catch (e) {}
+try { db.exec(`ALTER TABLE members ADD COLUMN phone TEXT NOT NULL DEFAULT ''`); } catch (e) {}
+try { db.exec(`ALTER TABLE members ADD COLUMN access TEXT NOT NULL DEFAULT 'upload'`); } catch (e) {}
+try { db.exec(`ALTER TABLE members ADD COLUMN group_id TEXT NOT NULL DEFAULT 'owner'`); } catch (e) {}
+try { db.exec(`ALTER TABLE members ADD COLUMN name_key TEXT`); } catch (e) {}
+try { db.exec(`UPDATE members SET name_key = LOWER(TRIM(name)) WHERE name_key IS NULL`); } catch (e) {}
+// A person on the roster need not have an email — a crew hand may only ever be
+// a name and a phone number. Only the ones with an address have to be unique,
+// because only they can sign in.
+try { db.exec(`DROP INDEX IF EXISTS idx_member_email`); } catch (e) {}
+try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_member_email_unique
+                 ON members(account_id, email) WHERE email <> ''`); } catch (e) {}
+
+try { db.exec(`CREATE INDEX IF NOT EXISTS idx_acct_cust ON accounts(stripe_customer_id)`); } catch (e) {}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS stripe_events (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+const now = () => new Date().toISOString();
+
+// Read from package.json so there is exactly one place to bump it. Health
+// output and the deploy runbook both quote this, and a version that disagrees
+// with what is running is worse than no version at all.
+const APP_VERSION = (() => {
+  try { return require('./package.json').version; } catch (e) { return 'unknown'; }
+})();
+
+// ── Admin bootstrap: ensure one admin account exists ────────────────────────
+(function ensureAdmin() {
+  const admin = db.prepare(`SELECT id FROM accounts WHERE role='admin' LIMIT 1`).get();
+  if (admin) return;
+  const email = process.env.ADMIN_EMAIL || 'admin@buildlog.local';
+  const password = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
+  db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at) VALUES (?,?,?,?,?,?)`)
+    .run('BuildLog HQ', 'Administrator', email, bcrypt.hashSync(password, 10), 'admin', now());
+  const msg = `BuildLog admin credentials\n==========================\nEmail:    ${email}\nPassword: ${password}\n\nLog in at /admin — change this password after first login.\n`;
+  fs.writeFileSync(path.join(DATA_DIR, 'ADMIN_CREDENTIALS.txt'), msg);
+  console.log('\n' + msg);
+})();
+
+// ── App setup ────────────────────────────────────────────────────────────────
+const app = express();
+
+// ── Native apps (CORS) ──────────────────────────────────────────────────────
+// The website is served from this server, so its requests are same-origin and
+// need nothing here. The iOS and Android apps load their page from the phone
+// (Capacitor serves it as capacitor://localhost on iOS and https://localhost on
+// Android), so every call they make to /api is cross-origin and the WebView
+// refuses the response unless we say these origins may read it. Sign-in is a
+// bearer token in a header, never a cookie, so no credentials are allowed.
+// CORS_ORIGINS adds more, comma-separated (e.g. a staging site).
+const CORS_ORIGINS = new Set([
+  'capacitor://localhost',   // iOS app
+  'ionic://localhost',       // iOS app, older Capacitor/Ionic scheme
+  'https://localhost',       // Android app
+  'http://localhost',        // Android app with androidScheme 'http'
+  ...String(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean),
+]);
+app.use('/api', (req, res, next) => {
+  // Always, not only when an Origin was sent: a photo first shown as a plain
+  // <img> (no Origin) is cached for a year, and without Vary the app's later
+  // crossOrigin load for stamping a download would get that cached copy, which
+  // carries no CORS permission, and the stamp would silently be skipped.
+  res.setHeader('Vary', 'Origin');
+  const origin = req.headers.origin;
+  if (origin && CORS_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+    res.setHeader('Access-Control-Max-Age', '600');
+    if (req.method === 'OPTIONS') return res.status(204).end();
+  }
+  next();
+});
+
+// ── Stripe configuration ────────────────────────────────────────────────────
+// Everything comes from the environment. With no STRIPE_SECRET_KEY the server
+// behaves exactly as it did before Stripe existed: plans can still be set, and
+// nothing attempts to charge. That keeps self-hosted and LAN installs working.
+//
+//   STRIPE_SECRET_KEY        sk_live_… / sk_test_…
+//   STRIPE_PUBLISHABLE_KEY   pk_live_… / pk_test_…   (sent to the browser)
+//   STRIPE_WEBHOOK_SECRET    whsec_…                 (signature verification)
+//   Two prices per tier, so an invoice reads the way the pricing page does:
+//   the tier's service fee at quantity 1, and its per-person rate at quantity
+//   (headcount − 1).
+//   STRIPE_PRICE_FEE_CREW        price_…   recurring, $29/mo
+//   STRIPE_PRICE_SEAT_CREW       price_…   recurring, $15/mo, quantity = people after the first
+//   STRIPE_PRICE_FEE_COMPANY     price_…   recurring, $56/mo
+//   STRIPE_PRICE_SEAT_COMPANY    price_…   recurring, $12/mo, quantity = people after the first
+//   STRIPE_PRICE_FEE_ENTERPRISE  price_…   recurring, $128/mo
+//   STRIPE_PRICE_SEAT_ENTERPRISE price_…   recurring, $9/mo,  quantity = people after the first
+//   STRIPE_PRICE_STORAGE         price_…   recurring, $5/mo, quantity = 100 GB blocks
+//   PUBLIC_URL                   https://app.example.com (for redirect URLs)
+const STRIPE_SECRET     = process.env.STRIPE_SECRET_KEY || '';
+const STRIPE_PUB_KEY    = process.env.STRIPE_PUBLISHABLE_KEY || '';
+const STRIPE_WH_SECRET  = process.env.STRIPE_WEBHOOK_SECRET || '';
+const PUBLIC_URL        = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
+// A pair of prices per tier — the fee and the per-person rate — so the lines
+// on a Stripe invoice say exactly what the pricing page says. The server does
+// the arithmetic on this side and sets the quantities; Stripe never has to
+// know about tiers at all.
+// The older single-price names are still read where a tier has no pair of its
+// own, so a deployment mid-upgrade keeps billing rather than falling over.
+const PRICE_STORAGE = process.env.STRIPE_PRICE_STORAGE || '';
+// Read straight from the environment each time rather than built into a table
+// up here: the tier list is declared further down with the rest of the
+// pricing, and a price map that had to come after it would put the Stripe
+// wiring in the middle of the business rules.
+const priceIdsFor = tierId => ({
+  fee:  process.env[`STRIPE_PRICE_FEE_${String(tierId).toUpperCase()}`]
+        || process.env.STRIPE_PRICE_BASE || process.env.STRIPE_PRICE_SOLO || '',
+  seat: process.env[`STRIPE_PRICE_SEAT_${String(tierId).toUpperCase()}`]
+        || process.env.STRIPE_PRICE_SEAT || '',
+});
+// Every price this server might put on a subscription — what a lookup has to
+// search when it is reading an existing one back, since the item on there may
+// have come from a tier the account has since grown out of.
+const allFeeIds  = () => TIERS.map(t => priceIdsFor(t.id).fee).filter(Boolean);
+const allSeatIds = () => TIERS.map(t => priceIdsFor(t.id).seat).filter(Boolean);
+
+let stripe = null;
+if (STRIPE_SECRET) {
+  try {
+    // STRIPE_API_BASE points the SDK at stripe-mock or a local stub for tests.
+    // Unset in production, where the SDK talks to api.stripe.com.
+    const opts = {};
+    if (process.env.STRIPE_API_BASE) {
+      const u = new URL(process.env.STRIPE_API_BASE);
+      opts.host = u.hostname;
+      opts.port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+      opts.protocol = u.protocol === 'https:' ? 'https' : 'http';
+    }
+    stripe = require('stripe')(STRIPE_SECRET, opts);
+  } catch (e) { console.error('Stripe SDK failed to load — billing disabled:', e.message); }
+}
+// Fully configured means: a key, both prices for every tier, and the storage
+// price. A tier with no prices cannot be billed, so anything short of that
+// leaves billing switched off rather than half-wired.
+function stripeReady() {
+  return !!(stripe && PRICE_STORAGE
+            && TIERS.every(t => priceIdsFor(t.id).fee && priceIdsFor(t.id).seat));
+}
+const isFeePrice  = id => !!id && allFeeIds().includes(id);
+const isSeatPrice = id => !!id && allSeatIds().includes(id);
+function stripeConfigProblems() {
+  const missing = [];
+  if (!STRIPE_SECRET) missing.push('STRIPE_SECRET_KEY');
+  for (const t of TIERS) {
+    const p = priceIdsFor(t.id);
+    if (!p.fee) missing.push(`STRIPE_PRICE_FEE_${t.id.toUpperCase()}`);
+    if (!p.seat) missing.push(`STRIPE_PRICE_SEAT_${t.id.toUpperCase()}`);
+  }
+  if (!PRICE_STORAGE) missing.push('STRIPE_PRICE_STORAGE');
+  if (!STRIPE_WH_SECRET) missing.push('STRIPE_WEBHOOK_SECRET');
+  return missing;
+}
+
+// ── Stripe webhook ──────────────────────────────────────────────────────────
+// Signature verification needs the exact bytes Stripe signed, so this route is
+// registered BEFORE express.json() and takes the body as a raw Buffer. Moving
+// it below the JSON parser silently breaks every signature check.
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+  if (!stripe || !STRIPE_WH_SECRET) return res.status(503).send('Stripe not configured');
+  let event;
+  try {
+    event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], STRIPE_WH_SECRET);
+  } catch (e) {
+    console.error('Stripe webhook signature rejected:', e.message);
+    return res.status(400).send(`Webhook Error: ${e.message}`);
+  }
+  // Stripe retries, and can deliver the same event more than once. Recording
+  // the id first makes each handler below run at most once; if the handler
+  // throws, the row is removed again so Stripe's retry is not swallowed.
+  try {
+    db.prepare(`INSERT INTO stripe_events (id, type, created_at) VALUES (?,?,?)`)
+      .run(event.id, event.type, now());
+  } catch (e) {
+    return res.json({ received: true, duplicate: true });
+  }
+  try {
+    await handleStripeEvent(event);
+  } catch (e) {
+    db.prepare(`DELETE FROM stripe_events WHERE id=?`).run(event.id);
+    console.error('Stripe webhook handler failed:', event.type, e.message);
+    return res.status(500).send('Handler error');
+  }
+  res.json({ received: true });
+});
+
+app.use(express.json({ limit: '100mb' })); // states include base64 photos
+app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+// Deliberately outside auth. The people who most need the help centre are the
+// ones who cannot get in — a crew member with a stale access code, an owner
+// who has forgotten a password. It also has no API calls in it, so it still
+// answers when everything behind it is broken.
+app.get('/help', (req, res) => res.sendFile(path.join(__dirname, 'public', 'help.html')));
+// An invitation link opens the app itself, which reads the token out of the
+// path and shows the "set your password" form instead of the sign-in one.
+app.get('/join/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+// ── Auth helpers ─────────────────────────────────────────────────────────────
+function publicUser(a) { return { id: a.id, company: a.company, name: a.name, email: a.email, role: a.role,
+                                  seat: 'owner' }; }
+
+// A member signs in to the owner's company, so the company details are the
+// owner's; the name, the address and what they may do are their own.
+function publicMember(owner, m) {
+  return { id: owner.id, company: owner.company, name: m.name || m.email, email: m.email,
+           role: 'customer', seat: m.role, memberId: m.id,
+           projects: m.role === 'sub' ? safeProjects(m.projects) : null };
+}
+function safeProjects(json) {
+  try { const v = JSON.parse(json || '[]'); return Array.isArray(v) ? v.map(String) : []; }
+  catch (e) { return []; }
+}
+
+function createSession(accountId, scope = 'full', memberId = null) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.prepare(`INSERT INTO sessions (token, account_id, created_at, last_seen, scope, member_id)
+              VALUES (?,?,?,?,?,?)`)
+    .run(token, accountId, now(), now(), scope, memberId);
+  return token;
+}
+
+function auth(req, res, next) {
+  const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+  if (!token) return res.status(401).json({ error: 'Not signed in' });
+  const sess = db.prepare(`SELECT * FROM sessions WHERE token=?`).get(token);
+  if (!sess) return res.status(401).json({ error: 'Session expired — sign in again' });
+  const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(sess.account_id);
+  if (!acct) return res.status(401).json({ error: 'Account not found' });
+  db.prepare(`UPDATE sessions SET last_seen=? WHERE token=?`).run(now(), token);
+  db.prepare(`UPDATE accounts SET last_seen=? WHERE id=?`).run(now(), acct.id);
+
+  // A session may belong to the owner or to one of the account's members. The
+  // account is the same either way; what differs is what they may do with it.
+  let member = null;
+  if (sess.member_id) {
+    member = db.prepare(`SELECT * FROM members WHERE id=? AND account_id=?`).get(sess.member_id, acct.id);
+    if (!member || member.disabled) {
+      db.prepare(`DELETE FROM sessions WHERE token=?`).run(token);
+      return res.status(401).json({ error: 'That sign-in has been turned off — ask the account owner' });
+    }
+    db.prepare(`UPDATE members SET last_seen=? WHERE id=?`).run(now(), member.id);
+  }
+  req.account = acct;
+  req.member = member;
+  req.role = member ? member.role : 'owner';
+  req.token = token;
+  req.scope = sess.scope || 'full';
+  next();
+}
+
+// Billing, the team list, the plan, deleting the account: the person paying.
+function ownerOnly(req, res, next) {
+  if (req.role !== 'owner') {
+    return res.status(403).json({ error: 'Only the account owner can do that' });
+  }
+  next();
+}
+
+// Anything that writes to the account's work. Sub accounts are readers.
+function canWrite(req, res, next) {
+  if (req.role === 'sub') {
+    return res.status(403).json({ error: 'This sign-in can view photos but not change anything' });
+  }
+  next();
+}
+
+// ── Media tokens ────────────────────────────────────────────────────────────
+// A <video> element fetches its own source and cannot be given an Authorization
+// header, so streaming a clip needs a credential the URL can carry. The session
+// token must never be that credential: URLs end up in server logs, proxy logs
+// and Referer headers. These are separate, short-lived, read-only, and good for
+// one account's blobs and nothing else — the worst a leaked one buys is a few
+// minutes of access to files the holder was already being shown.
+const MEDIA_TOKEN_TTL_MS = 10 * 60 * 1000;
+const mediaTokens = new Map();   // token -> { accountId, expires }
+
+function issueMediaToken(accountId) {
+  // Opportunistic sweep; this map only ever holds a few minutes of tokens.
+  const t = Date.now();
+  for (const [k, v] of mediaTokens) if (v.expires <= t) mediaTokens.delete(k);
+  const token = crypto.randomBytes(24).toString('base64url');
+  mediaTokens.set(token, { accountId, expires: t + MEDIA_TOKEN_TTL_MS });
+  return { token, expiresIn: Math.floor(MEDIA_TOKEN_TTL_MS / 1000) };
+}
+
+function mediaTokenAccount(token) {
+  const rec = mediaTokens.get(String(token || ''));
+  if (!rec) return null;
+  if (rec.expires <= Date.now()) { mediaTokens.delete(token); return null; }
+  return db.prepare(`SELECT * FROM accounts WHERE id=?`).get(rec.accountId) || null;
+}
+
+// Bearer token as usual, or a media token in the query string. Only mounted on
+// the blob GET, and it grants nothing but reading that account's own blobs.
+function authOrMediaToken(req, res, next) {
+  const mt = req.query && req.query.mt;
+  if (mt) {
+    const acct = mediaTokenAccount(mt);
+    if (!acct) return res.status(401).json({ error: 'Link expired' });
+    req.account = acct;
+    req.scope = 'media';
+    return next();
+  }
+  return auth(req, res, next);
+}
+
+// Only full sessions may reach the app and admin APIs.
+function fullOnly(req, res, next) {
+  if (req.scope !== 'full') return res.status(403).json({ error: 'This session does not have full access' });
+  next();
+}
+
+function adminOnly(req, res, next) {
+  if (req.account.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
+  next();
+}
+
+// ── Snapshot helpers (this is the recovery system) ──────────────────────────
+const SNAPSHOT_MIN_INTERVAL_MS = 10 * 60 * 1000; // auto-snapshot at most every 10 min
+const SNAPSHOT_KEEP = 100;                        // most recent per account
+
+function takeSnapshot(accountId, data, reason) {
+  db.prepare(`INSERT INTO snapshots (account_id, data, reason, created_at) VALUES (?,?,?,?)`)
+    .run(accountId, data, reason, now());
+  // prune old ones beyond the cap
+  db.prepare(`
+    DELETE FROM snapshots WHERE account_id=? AND id NOT IN
+      (SELECT id FROM snapshots WHERE account_id=? ORDER BY created_at DESC LIMIT ?)
+  `).run(accountId, accountId, SNAPSHOT_KEEP);
+}
+
+function maybeAutoSnapshot(accountId, data) {
+  const last = db.prepare(`SELECT created_at FROM snapshots WHERE account_id=? ORDER BY created_at DESC LIMIT 1`).get(accountId);
+  if (!last || (Date.now() - Date.parse(last.created_at)) > SNAPSHOT_MIN_INTERVAL_MS) {
+    takeSnapshot(accountId, data, 'auto');
+  }
+}
+
+// ── Public API ───────────────────────────────────────────────────────────────
+app.get('/api/ping', (req, res) => res.json({ ok: true, app: 'buildlog-server' }));
+
+app.post('/api/signup', (req, res) => {
+  const { company, name, email, password } = req.body || {};
+  if (!name || !email || !password) return res.status(400).json({ error: 'Name, email, and password are required' });
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  const emailNorm = String(email).trim().toLowerCase();
+  if (db.prepare(`SELECT id FROM accounts WHERE email=?`).get(emailNorm)) {
+    return res.status(409).json({ error: 'An account with that email already exists' });
+  }
+  // TRIAL_DAYS=0 means no trial at all, which has to read as "no trial end
+  // date", not "the trial ended a millisecond ago".
+  const trialEnds = TRIAL_DAYS > 0
+    ? new Date(Date.now() + TRIAL_DAYS * 86400000).toISOString() : null;
+  const info = db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at,trial_ends) VALUES (?,?,?,?,?,?,?)`)
+    .run(company || name + "'s Company", String(name).trim(), emailNorm, bcrypt.hashSync(password, 10), 'customer', now(), trialEnds);
+  const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(info.lastInsertRowid);
+  res.json({ token: createSession(acct.id), user: publicUser(acct) });
+});
+
+app.post('/api/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const mail = String(email || '').trim().toLowerCase();
+  const wrong = () => res.status(401).json({ error: 'Invalid email or password' });
+
+  const acct = db.prepare(`SELECT * FROM accounts WHERE email=?`).get(mail);
+  if (acct) {
+    if (!bcrypt.compareSync(password || '', acct.pass_hash)) return wrong();
+    return res.json({ token: createSession(acct.id), user: publicUser(acct) });
+  }
+
+  // Not an owner — try the member logins. Same form, same errors: which kind
+  // of login an address is must not be something you can probe for.
+  const m = db.prepare(`SELECT * FROM members WHERE email=? AND disabled=0`).get(mail);
+  if (!m || !m.pass_hash || !bcrypt.compareSync(password || '', m.pass_hash)) return wrong();
+  const owner = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(m.account_id);
+  if (!owner) return wrong();
+  db.prepare(`UPDATE members SET last_seen=? WHERE id=?`).run(now(), m.id);
+  res.json({ token: createSession(owner.id, 'full', m.id), user: publicMember(owner, m) });
+});
+
+app.post('/api/logout', auth, fullOnly, (req, res) => {
+  db.prepare(`DELETE FROM sessions WHERE token=?`).run(req.token);
+  res.json({ ok: true });
+});
+
+app.get('/api/me', auth, (req, res) => res.json({
+  user: req.member ? publicMember(req.account, req.member) : publicUser(req.account),
+}));
+
+app.post('/api/change-password', auth, fullOnly, (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  // Members change their own password, not the owner's.
+  const hash = req.member ? req.member.pass_hash : req.account.pass_hash;
+  if (!hash || !bcrypt.compareSync(currentPassword || '', hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect' });
+  }
+  if (!newPassword || newPassword.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  const next = bcrypt.hashSync(newPassword, 10);
+  if (req.member) db.prepare(`UPDATE members SET pass_hash=? WHERE id=?`).run(next, req.member.id);
+  else db.prepare(`UPDATE accounts SET pass_hash=? WHERE id=?`).run(next, req.account.id);
+  res.json({ ok: true });
+});
+
+// ── Team: the people who can sign in ─────────────────────────────────────────
+// There is no mail server here, so an invitation is a link the owner passes on
+// however they already talk to their people. The token is the credential, so
+// it is long, single-purpose and spent the moment a password is set.
+const MEMBER_ROLES = ['member', 'sub'];
+
+const ACCESS_LEVELS = ['upload', 'view', 'none'];
+
+function memberRow(m) {
+  return {
+    id: m.id, email: m.email, name: m.name, role: m.role,
+    title: m.title || '', phone: m.phone || '',
+    access: ACCESS_LEVELS.includes(m.access) ? m.access : 'upload',
+    group: m.group_id || 'owner',
+    nameKey: m.name_key || String(m.name || '').toLowerCase().trim(),
+    // A roster entry with no invitation out is just a person on the list. One
+    // with an invitation is waiting; one with a password signs in.
+    invited: !!m.invite_token || !!m.pass_hash,
+    pending: !m.pass_hash,
+    disabled: !!m.disabled,
+    projects: m.role === 'sub' ? safeProjects(m.projects) : null,
+    invitedAt: m.invited_at, acceptedAt: m.accepted_at, lastSeen: m.last_seen,
+    inviteToken: m.pass_hash ? null : m.invite_token,
+  };
+}
+
+// What the team window draws: the owner, everyone on the roster, and any crew
+// phone whose name nobody has written down yet.
+function rosterOf(a) {
+  const members = db.prepare(`SELECT * FROM members WHERE account_id=? ORDER BY role, created_at`)
+    .all(a.id).map(memberRow);
+  const known = rosterKeys(a.id);
+  const crew = fieldSeatNames(a.id);
+  const byKey = {};
+  crew.forEach(c => { byKey[c.k] = c; });
+  // Mark the roster rows that have a phone on the job.
+  members.forEach(m => { const c = byKey[m.nameKey]; if (c) { m.phoneSeen = c.seen; m.photosSent = c.photos; } });
+  const ownerKey = String(a.name || '').toLowerCase().trim();
+  const ownerCrew = byKey[ownerKey];
+  return {
+    owner: { name: a.name, email: a.email, title: 'Owner', phone: '',
+             phoneSeen: ownerCrew ? ownerCrew.seen : null },
+    members,
+    // Phones with no row of their own, so the office can name them or take
+    // them off rather than wondering who "JT" is.
+    unlisted: crew.filter(c => !known.has(c.k)),
+  };
+}
+
+app.get('/api/members', auth, fullOnly, ownerOnly, (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const r = rosterOf(a);
+  res.json({ ...r, seats: seatState(a), devices: db.prepare(
+    `SELECT id, name, name_key FROM field_devices WHERE account_id=?`).all(a.id) });
+});
+
+app.post('/api/members', auth, fullOnly, ownerOnly, async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim().toLowerCase();
+  const role = MEMBER_ROLES.includes(b.role) ? b.role : 'member';
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+
+  // A name is enough to be on the roster. An address is what turns a person
+  // into a sign-in, so it is only required when there is one.
+  if (email) {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return res.status(400).json({ error: 'A valid email address is required' });
+    }
+    if (email === a.email) return res.status(409).json({ error: 'That is the owner\'s own address' });
+    if (db.prepare(`SELECT id FROM members WHERE account_id=? AND email=?`).get(a.id, email)) {
+      return res.status(409).json({ error: 'Someone with that address is already on the team' });
+    }
+  } else if (!String(b.name || '').trim()) {
+    return res.status(400).json({ error: 'A name or an email address is needed' });
+  }
+
+  if (role === 'sub' && seatsUsed(a.id) < SUBS_FROM) {
+    return res.status(409).json({
+      error: `Sub accounts come in at ${SUBS_FROM} people. Below that you can still send subs a per-project upload link, which needs no account at all.`,
+      needsPeople: SUBS_FROM });
+  }
+  // No seat gate. There is no cap to hit, so there is nothing to refuse —
+  // the person is added and the next invoice reflects it.
+
+  // Writing someone down and giving them a sign-in are two different acts. The
+  // roster takes the person; the invitation is sent only when asked for.
+  const wantsLogin = b.invite !== false && !!email;   // no address, no sign-in
+  const token = wantsLogin ? crypto.randomBytes(24).toString('base64url') : null;
+  const name = String(b.name || '').slice(0, 80);
+  const info = db.prepare(`INSERT INTO members
+      (account_id, email, name, name_key, title, phone, access, group_id, role, projects,
+       invite_token, invited_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(a.id, email, name, name.toLowerCase().trim(),
+         String(b.title || '').slice(0, 60), String(b.phone || '').slice(0, 30),
+         ACCESS_LEVELS.includes(b.access) ? b.access : 'upload',
+         String(b.group || 'owner').slice(0, 40), role,
+         JSON.stringify(Array.isArray(b.projects) ? b.projects.map(String).slice(0, 500) : []),
+         token, wantsLogin ? now() : null, now());
+  const m = db.prepare(`SELECT * FROM members WHERE id=?`).get(info.lastInsertRowid);
+  const joinUrl = token ? `${PUBLIC_URL}/join/${token}` : null;
+  const emailed = token ? await sendJoinEmail(email, m.name, joinUrl, a.company, role) : false;
+  console.log(`Account ${a.id} added ${email}${token ? ` with a sign-in${emailed ? ' (emailed)' : ''}` : ' (roster only)'}`);
+  res.json({ ok: true, member: memberRow(m), seats: seatState(a), joinUrl, emailed });
+});
+
+app.patch('/api/members/:id', auth, fullOnly, ownerOnly, (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const m = db.prepare(`SELECT * FROM members WHERE id=? AND account_id=?`).get(req.params.id, a.id);
+  if (!m) return res.status(404).json({ error: 'No such person on this team' });
+  const b = req.body || {};
+
+  if (b.role !== undefined && b.role !== m.role) {
+    if (!MEMBER_ROLES.includes(b.role)) return res.status(400).json({ error: 'Unknown role' });
+    if (b.role === 'sub' && a.plan !== 'enterprise') {
+      return res.status(409).json({ error: 'Sub accounts are an Enterprise feature', needsPlan: 'enterprise' });
+    }
+    if (b.role === 'member' && !m.disabled) {
+      const seats = seatState(a);
+      if (!seats.unlimited && seats.left < 1) {
+        return res.status(409).json({ error: 'That would need a seat you do not have', seats, needsSeat: true });
+      }
+    }
+    db.prepare(`UPDATE members SET role=? WHERE id=?`).run(b.role, m.id);
+  }
+  // Turning someone back on takes a seat, so it is checked like a new invite.
+  if (b.disabled !== undefined) {
+    const off = !!b.disabled;
+    if (!off && m.disabled && (b.role || m.role) === 'member') {
+      const seats = seatState(a);
+      if (!seats.unlimited && seats.left < 1) {
+        return res.status(409).json({ error: 'Free up a seat first, or add one', seats, needsSeat: true });
+      }
+    }
+    db.prepare(`UPDATE members SET disabled=? WHERE id=?`).run(off ? 1 : 0, m.id);
+    if (off) db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(m.id);
+  }
+  if (b.name !== undefined) {
+    const nm = String(b.name).slice(0, 80);
+    db.prepare(`UPDATE members SET name=?, name_key=? WHERE id=?`)
+      .run(nm, nm.toLowerCase().trim(), m.id);
+  }
+  if (b.title !== undefined) {
+    db.prepare(`UPDATE members SET title=? WHERE id=?`).run(String(b.title).slice(0, 60), m.id);
+  }
+  if (b.phone !== undefined) {
+    db.prepare(`UPDATE members SET phone=? WHERE id=?`).run(String(b.phone).slice(0, 30), m.id);
+  }
+  if (b.email !== undefined) {
+    const mail = String(b.email).trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) {
+      return res.status(400).json({ error: 'A valid email address is required' });
+    }
+    const clash = db.prepare(`SELECT id FROM members WHERE account_id=? AND email=? AND id<>?`)
+      .get(a.id, mail, m.id);
+    if (clash || mail === a.email) {
+      return res.status(409).json({ error: 'Somebody on this team already uses that address' });
+    }
+    db.prepare(`UPDATE members SET email=? WHERE id=?`).run(mail, m.id);
+  }
+  if (b.access !== undefined && ACCESS_LEVELS.includes(b.access)) {
+    db.prepare(`UPDATE members SET access=? WHERE id=?`).run(b.access, m.id);
+  }
+  if (b.group !== undefined) {
+    db.prepare(`UPDATE members SET group_id=? WHERE id=?`).run(String(b.group).slice(0, 40), m.id);
+  }
+  if (b.projects !== undefined) {
+    db.prepare(`UPDATE members SET projects=? WHERE id=?`)
+      .run(JSON.stringify(Array.isArray(b.projects) ? b.projects.map(String).slice(0, 500) : []), m.id);
+  }
+  const after = db.prepare(`SELECT * FROM members WHERE id=?`).get(m.id);
+  res.json({ ok: true, member: memberRow(after), seats: seatState(a) });
+});
+
+app.delete('/api/members/:id', auth, fullOnly, ownerOnly, (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const m = db.prepare(`SELECT * FROM members WHERE id=? AND account_id=?`).get(req.params.id, a.id);
+  if (!m) return res.status(404).json({ error: 'No such person on this team' });
+  db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(m.id);
+  db.prepare(`DELETE FROM members WHERE id=?`).run(m.id);
+  res.json({ ok: true, seats: seatState(a) });
+});
+
+// A fresh link, for an invitation that went stale or to the wrong address.
+app.post('/api/members/:id/invite', auth, fullOnly, ownerOnly, async (req, res) => {
+  const m = db.prepare(`SELECT * FROM members WHERE id=? AND account_id=?`).get(req.params.id, req.account.id);
+  if (!m) return res.status(404).json({ error: 'No such person on this team' });
+  if (!m.email) return res.status(409).json({ error: 'Add an email address first — that is what they sign in with' });
+  const token = crypto.randomBytes(24).toString('base64url');
+  db.prepare(`UPDATE members SET invite_token=?, invited_at=?, pass_hash=NULL WHERE id=?`)
+    .run(token, now(), m.id);
+  db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(m.id);
+  const joinUrl = `${PUBLIC_URL}/join/${token}`;
+  const emailed = await sendJoinEmail(m.email, m.name, joinUrl, req.account.company, m.role);
+  res.json({ ok: true, joinUrl, inviteToken: token, emailed });
+});
+
+// ── Accepting an invitation ──────────────────────────────────────────────────
+function memberByInvite(token) {
+  if (!token) return null;
+  const m = db.prepare(`SELECT * FROM members WHERE invite_token=? AND disabled=0`).get(token);
+  return m && !m.pass_hash ? m : null;
+}
+
+app.get('/api/join/:token', (req, res) => {
+  const m = memberByInvite(req.params.token);
+  if (!m) return res.status(404).json({ error: 'That invitation has been used or withdrawn' });
+  const a = db.prepare(`SELECT company FROM accounts WHERE id=?`).get(m.account_id);
+  res.json({ company: a ? a.company : '', email: m.email, name: m.name, role: m.role });
+});
+
+app.post('/api/join/:token', (req, res) => {
+  const m = memberByInvite(req.params.token);
+  if (!m) return res.status(404).json({ error: 'That invitation has been used or withdrawn' });
+  const password = String((req.body || {}).password || '');
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(m.account_id);
+  // The seat could have been spent between the invitation and this moment.
+  if (m.role === 'member') {
+    const seats = seatState(a);
+    if (!seats.unlimited && seats.left < 1) {
+      return res.status(409).json({ error: 'This account has no seat free — ask the owner to add one' });
+    }
+  }
+  db.prepare(`UPDATE members SET pass_hash=?, accepted_at=?, invite_token=NULL, name=COALESCE(NULLIF(?,''), name)
+               WHERE id=?`)
+    .run(bcrypt.hashSync(password, 10), now(), String((req.body || {}).name || '').slice(0, 80), m.id);
+  const after = db.prepare(`SELECT * FROM members WHERE id=?`).get(m.id);
+  res.json({ token: createSession(a.id, 'full', m.id), user: publicMember(a, after) });
+});
+
+// ── Data sync ────────────────────────────────────────────────────────────────
+// What a sub account is allowed to see: the projects it was given, and nothing
+// else from the account. The filter happens here rather than in the app,
+// because a filter that runs in the browser is not a permission.
+function stateForSub(state, member) {
+  const allowed = new Set(safeProjects(member.projects));
+  const projects = (state && Array.isArray(state.projects) ? state.projects : [])
+    .filter(p => allowed.has(String(p.id)));
+  return {
+    projects,
+    projectFolders: [],
+    libColumns: state.libColumns || undefined,
+    libStatuses: state.libStatuses || undefined,
+    libDocCats: state.libDocCats || undefined,
+    trash: { photos: [], projects: [], phases: [] },
+    globalContacts: [],
+    reportTemplates: [],
+    reportClauses: [],
+  };
+}
+
+app.get('/api/state', auth, fullOnly, (req, res) => {
+  const row = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(req.account.id);
+  let data = row ? JSON.parse(row.data) : null;
+  if (data && req.role === 'sub') data = stateForSub(data, req.member);
+  res.json({ data, updatedAt: row ? row.updated_at : null });
+});
+
+// ── Merging two devices' state ───────────────────────────────────────
+// The account used to be one document that the last writer replaced wholesale.
+// With two phones in the field that silently discards whichever crew member
+// saved first. Projects merge by id, phases by id, and photos union by content
+// hash, because photos are only ever added to a phase.
+function mergePhotos(mine, theirs) {
+  const key = p => p.blobId || p.src || (p.name + '|' + (p.takenAt || p.date || ''));
+  const out = [];
+  const seen = new Set();
+  (mine || []).concat(theirs || []).forEach(p => {
+    const k = key(p);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(p);
+  });
+  return out;
+}
+
+function mergePhases(mine, theirs) {
+  const byId = new Map();
+  (mine || []).forEach(ph => byId.set(ph.id, ph));
+  (theirs || []).forEach(ph => {
+    const cur = byId.get(ph.id);
+    if (!cur) { byId.set(ph.id, ph); return; }
+    const newer = (ph.updatedAt || '') > (cur.updatedAt || '') ? ph : cur;
+    byId.set(ph.id, { ...cur, ...newer, photos: mergePhotos(cur.photos, ph.photos) });
+  });
+  return Array.from(byId.values());
+}
+
+function mergeProjects(mine, theirs) {
+  const byId = new Map();
+  (mine || []).forEach(p => byId.set(p.id, p));
+  (theirs || []).forEach(p => {
+    const cur = byId.get(p.id);
+    if (!cur) { byId.set(p.id, p); return; }
+    // field edits to the same project: the later save wins for scalar fields
+    const newer = (p.updatedAt || '') >= (cur.updatedAt || '') ? p : cur;
+    byId.set(p.id, {
+      ...cur, ...newer,
+      phases: mergePhases(cur.phases, p.phases),
+      documents: mergePhotos(cur.documents, p.documents),
+    });
+  });
+  return Array.from(byId.values());
+}
+
+function mergeState(server, incoming) {
+  if (!server) return incoming;
+  const out = { ...server, ...incoming };
+  out.projects = mergeProjects(server.projects, incoming.projects);
+  if (server.trash || incoming.trash) {
+    out.trash = {};
+    ['photos', 'phases', 'projects'].forEach(k => {
+      const a = (server.trash || {})[k] || [], b = (incoming.trash || {})[k] || [];
+      const seen = new Set(); out.trash[k] = [];
+      a.concat(b).forEach(x => {
+        const id = x.id || JSON.stringify(x).slice(0, 80);
+        if (seen.has(id)) return;
+        seen.add(id); out.trash[k].push(x);
+      });
+    });
+  }
+  return out;
+}
+
+app.put('/api/state', auth, fullOnly, canWrite, (req, res) => {
+  const incoming = req.body || {};
+  // A client that has been offline sends merge:true so its save is folded into
+  // whatever other devices have written in the meantime.
+  if (incoming && incoming.__merge) {
+    // __base is the updatedAt of the copy this device last saw. When it is still
+    // the server's current version nobody else has saved since, so the device's
+    // copy of each field it sends IS the truth and is taken as-is: that is what
+    // lets a deletion, a restore from trash or an emptied trash reach other
+    // devices (a union merge can only ever add). Fields it does not send are
+    // kept. Only when another device has saved in between is the union merge
+    // used, so neither side's additions are lost.
+    const base = incoming.__base;
+    delete incoming.__merge;
+    delete incoming.__base;
+    const row = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(req.account.id);
+    let serverState = null;
+    try { serverState = row ? JSON.parse(row.data) : null; } catch (e) {}
+    const fastForward = !!(row && base && base === row.updated_at);
+    const mergedObj = fastForward ? { ...serverState, ...incoming } : mergeState(serverState, incoming);
+    const merged = JSON.stringify(mergedObj);
+    const savedAt = now();
+    if (row) {
+      db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(merged, savedAt, req.account.id);
+    } else {
+      db.prepare(`INSERT INTO states (account_id, data, updated_at) VALUES (?,?,?)`).run(req.account.id, merged, savedAt);
+    }
+    maybeAutoSnapshot(req.account.id, merged);
+    // The merged document goes back only when it differs from what was sent,
+    // so the device can take in the other side's changes.
+    return fastForward
+      ? res.json({ ok: true, savedAt, merged: false })
+      : res.json({ ok: true, savedAt, merged: true, state: mergedObj });
+  }
+
+  const data = JSON.stringify(incoming);
+  const exists = db.prepare(`SELECT account_id FROM states WHERE account_id=?`).get(req.account.id);
+  if (exists) {
+    db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(data, now(), req.account.id);
+  } else {
+    db.prepare(`INSERT INTO states (account_id, data, updated_at) VALUES (?,?,?)`).run(req.account.id, data, now());
+  }
+  maybeAutoSnapshot(req.account.id, data);
+  res.json({ ok: true, savedAt: now() });
+});
+
+
+// ── Billing ──────────────────────────────────────────────────────────────────
+// Stores plan choice, trial end, and a SAFE card summary (brand/last4/expiry —
+// never the full number or CVC, which the app never transmits). Actual
+// charging is where a processor like Stripe plugs in.
+// ── Pricing: a base charge plus graduated seats ───────────────────────────
+// A tier is a monthly service fee plus a rate for every person after the
+// first. The higher tier charges more to stand still and less per person, and
+// that discount is the entire reason to be on it.
+//
+// Nobody chooses a tier. An account is always on whichever one is cheapest at
+// its headcount, so the bill is the lower envelope of the three lines — which
+// makes the two properties that matter true by construction: at the crossover
+// the two tiers cost the same to the dollar, so growing into one can never
+// make the bill jump; and the price per head falls the whole way up.
+//
+// The fees are not arbitrary. $56 is the fee that makes Company cost exactly
+// what Crew costs at ten people, and $128 does the same for Enterprise at
+// twenty-five — which is why the crossovers land on 11 and 26, the headcounts
+// the rest of the server already uses.
+//
+// This table is the single source of truth for what anything costs. The app
+// reads it from /api/billing rather than carrying its own copy, so a
+// deployment can never end up arguing with its own invoices.
+const TIERS = [
+  { id: 'crew',       name: 'Crew',       fee: 29,  rate: 15, videoGB: 250 },
+  { id: 'company',    name: 'Company',    fee: 56,  rate: 12, videoGB: 1024 },
+  { id: 'enterprise', name: 'Enterprise', fee: 128, rate: 9,  videoGB: 4096 },
+];
+const PRICING = { baseSeats: 1, tiers: TIERS };
+
+const tierCost = (t, people) =>
+  t.fee + t.rate * Math.max(0, people - PRICING.baseSeats);
+
+function priceFor(people) {
+  const n = Math.max(1, Math.round(people || 1));
+  const costs = TIERS.map(t => tierCost(t, n));
+  const total = Math.min(...costs);
+  const i = costs.indexOf(total);
+  const tier = TIERS[i];
+  const extra = Math.max(0, n - PRICING.baseSeats);
+  const below = i > 0 ? { tier: TIERS[i - 1], usd: costs[i - 1] } : null;
+  const above = i < TIERS.length - 1 ? { tier: TIERS[i + 1], usd: costs[i + 1] } : null;
+  return {
+    people: n, tier, tierIndex: i, fee: tier.fee, rate: tier.rate,
+    seats: tier.rate * extra, total, billedSeats: extra,
+    below, above, saving: below ? below.usd - total : 0,
+    base: tier.fee,
+    lines: extra > 0
+      ? [{ from: PRICING.baseSeats + 1, to: n, n: extra, rate: tier.rate, usd: tier.rate * extra }]
+      : [],
+  };
+}
+// At a crossover this is less than the current tier's rate, because the next
+// person is what moves the account onto the cheaper tier.
+const nextSeatPrice = people => priceFor((people || 1) + 1).total - priceFor(people || 1).total;
+
+// Where each tier starts paying off, worked out from the fees rather than
+// written down, so changing a fee cannot leave a stale number anywhere.
+const TIER_STARTS = (() => {
+  const starts = [1];
+  for (let i = 1; i < TIERS.length; i++) {
+    let at = Infinity;
+    for (let h = 2; h <= 2000; h++) {
+      if (tierCost(TIERS[i], h) < tierCost(TIERS[i - 1], h)) { at = h; break; }
+    }
+    starts.push(at);
+  }
+  return starts;
+})();
+const tierRange = i => ({ from: TIER_STARTS[i],
+                          to: i + 1 < TIER_STARTS.length ? TIER_STARTS[i + 1] - 1 : Infinity });
+
+// `bandOf` keeps its name because it is what the rest of the server calls
+// this: the tier an account is on, which is the only grouping there is.
+const bandOf = people => priceFor(people).tier;
+const BANDS = TIERS;
+const SUBS_FROM = TIER_STARTS[TIERS.length - 1];   // sub accounts come in with the top tier
+
+// A seat is one person in the company who uses BuildLogger: the owner, anyone
+// given their own sign-in, and every crew phone on the field code. One rule,
+// nothing to explain at the door. Sub accounts are the single exception —
+// those are outside firms, they change nothing, and they are never counted.
+//
+// Crew phones are counted by NAME, not by device row: a re-install, a new
+// handset or a second sign-in by the same person is the same seat. A name that
+// has not been seen for FIELD_SEAT_DAYS stops holding one, so a seasonal hand
+// who leaves stops being billed without anyone remembering to tidy up.
+//
+// Overridable so an internal deployment can skip the trial, and so the tests
+// do not have to wait a month to reach the far side of one.
+const TRIAL_DAYS = Number.isFinite(parseFloat(process.env.TRIAL_DAYS))
+  ? Math.max(0, parseFloat(process.env.TRIAL_DAYS)) : 30;
+
+const FIELD_SEAT_DAYS = 30;
+
+// Distinct crew names still in use. Old rows from before names were keyed fall
+// back to the name itself, so nothing has to be migrated for the count to work.
+function fieldSeatNames(accountId) {
+  const since = new Date(Date.now() - FIELD_SEAT_DAYS * 86400000).toISOString();
+  return db.prepare(
+    `SELECT COALESCE(NULLIF(name_key,''), LOWER(TRIM(name))) k,
+            MAX(COALESCE(last_seen, created_at)) seen,
+            MAX(name) name, COUNT(*) devices, SUM(photos_sent) photos
+       FROM field_devices
+      WHERE account_id=? AND COALESCE(last_seen, created_at) >= ?
+      GROUP BY k
+      ORDER BY seen DESC`).all(accountId, since);
+}
+function fieldSeatsUsed(accountId) { return fieldSeatNames(accountId).length; }
+
+function officeSeatsUsed(accountId) {
+  const r = db.prepare(`SELECT COUNT(*) n FROM members
+                         WHERE account_id=? AND role='member' AND disabled=0`).get(accountId);
+  return 1 + (r ? r.n : 0);          // the owner holds the first seat
+}
+
+// Crew names that are not already somebody on the roster. Mike typed into the
+// team list and Mike signing in on a phone are one person and one seat; only a
+// phone nobody has written down adds to the count.
+function rosterKeys(accountId) {
+  const owner = db.prepare(`SELECT name FROM accounts WHERE id=?`).get(accountId) || {};
+  const keys = new Set([String(owner.name || '').toLowerCase().trim()]);
+  db.prepare(`SELECT name, name_key FROM members WHERE account_id=? AND disabled=0`)
+    .all(accountId)
+    .forEach(m => keys.add(m.name_key || String(m.name || '').toLowerCase().trim()));
+  keys.delete('');
+  return keys;
+}
+function unlistedFieldNames(accountId) {
+  const known = rosterKeys(accountId);
+  return fieldSeatNames(accountId).filter(c => !known.has(c.k));
+}
+
+function seatsUsed(accountId) {
+  return officeSeatsUsed(accountId) + unlistedFieldNames(accountId).length;
+}
+// ── what changed since the last invoice ─────────────────────────────────────
+// There is no cap to go over any more — every person is billed — so nobody can
+// be "over" and nothing has to be bought. What is still worth saying is that
+// the bill moved: a crew phone signing in on a Tuesday raises the next invoice,
+// and the owner should hear that from the app rather than from the invoice.
+//
+// billed_people is the headcount the last invoice was raised on. The gap
+// between it and today is what the app shows.
+function touchSeatCount(a) {
+  if (!a) return 0;
+  const now = seatsUsed(a.id);
+  // The baseline has to be written the first time, or every later comparison
+  // is against today and nothing ever reads as added.
+  if (a.billed_people == null) {
+    db.prepare(`UPDATE accounts SET billed_people=? WHERE id=?`).run(now, a.id);
+    a.billed_people = now;
+  }
+  const was = a.billed_people;
+  // The band is derived, never chosen — so it is written here, where the
+  // headcount is, and every existing reader of a.plan keeps working.
+  const band = bandOf(now);
+  if (a.plan !== band.id) {
+    db.prepare(`UPDATE accounts SET plan=? WHERE id=?`).run(band.id, a.id);
+    a.plan = band.id;
+  }
+  if (now < was) {
+    // Shrinking takes effect at once: never bill for somebody who has gone.
+    db.prepare(`UPDATE accounts SET billed_people=?, people_added_since=NULL WHERE id=?`).run(now, a.id);
+    a.billed_people = now; a.people_added_since = null;
+    return 0;
+  }
+  if (now > was && !a.people_added_since) {
+    const stamp = new Date().toISOString();
+    db.prepare(`UPDATE accounts SET people_added_since=? WHERE id=?`).run(stamp, a.id);
+    a.people_added_since = stamp;
+  }
+  if (now === was && a.people_added_since) {
+    db.prepare(`UPDATE accounts SET people_added_since=NULL WHERE id=?`).run(a.id);
+    a.people_added_since = null;
+  }
+  return now - was;
+}
+
+// Called when an invoice is raised: from here on, this is the number billed.
+function settleSeatCount(accountId) {
+  const now = seatsUsed(accountId);
+  db.prepare(`UPDATE accounts SET billed_people=?, people_added_since=NULL WHERE id=?`)
+    .run(now, accountId);
+  return now;
+}
+
+function seatState(a) {
+  // Keeping the "what changed" bookkeeping here means every path that cares
+  // about the headcount goes through one place, so it cannot drift.
+  touchSeatCount(a);
+  const office = officeSeatsUsed(a.id);
+  const field = unlistedFieldNames(a.id).length;
+  const used = office + field;
+  const p = priceFor(used);
+  const was = a.billed_people == null ? used : a.billed_people;
+  const band = bandOf(used);
+  return {
+    used, office, field,
+    fee: p.fee, rate: p.rate, base: p.fee,
+    seatsUSD: p.seats, total: p.total, lines: p.lines,
+    billed: p.billedSeats, perHead: p.total / used,
+    nextSeat: nextSeatPrice(used),
+    band: band.id, bandName: band.name, videoGB: band.videoGB,
+    // What the tier is worth: what the one below would have charged, and when
+    // the one above starts paying off.
+    saving: p.saving,
+    below: p.below ? { id: p.below.tier.id, name: p.below.tier.name,
+                       rate: p.below.tier.rate, usd: p.below.usd } : null,
+    above: p.above ? { id: p.above.tier.id, name: p.above.tier.name, fee: p.above.tier.fee,
+                       rate: p.above.tier.rate, usd: p.above.usd } : null,
+    nextTier: p.above ? p.above.tier.name : null,
+    nextTierAt: p.above ? tierRange(p.tierIndex + 1).from : null,
+    fieldWindowDays: FIELD_SEAT_DAYS,
+    subAccounts: used >= SUBS_FROM,
+    // What the last invoice was raised on, and what has happened since.
+    billedPeople: was,
+    added: Math.max(0, used - was),
+    addedSince: a.people_added_since || null,
+    wasTotal: priceFor(was).total,
+  };
+}
+
+const STORAGE_PRICE_USD = 5;         // per 100 GB block, per month
+const GRACE_DAYS = 14;               // after a subscription lapses
+
+// ── Stripe helpers ──────────────────────────────────────────────────────────
+function acctByCustomer(customerId) {
+  return db.prepare(`SELECT * FROM accounts WHERE stripe_customer_id=?`).get(customerId);
+}
+
+// Recent API versions moved current_period_end onto the subscription items,
+// so read whichever one this account's subscription carries.
+function subPeriodEnd(sub) {
+  if (sub.current_period_end) return sub.current_period_end;
+  const item = ((sub.items && sub.items.data) || [])[0];
+  return (item && item.current_period_end) || null;
+}
+
+// Every write of subscription state goes through here, so no two event types
+// can leave the account describing itself differently.
+function applySubscription(accountId, sub) {
+  const before = db.prepare(`SELECT sub_status FROM accounts WHERE id=?`).get(accountId) || {};
+  const wasLive = subIsLive(before);
+  // The band is not read off the subscription any more — it is whichever
+  // stretch of the curve the headcount falls in, and touchSeatCount owns it.
+  // Only storage has to be read back, because the customer picks that.
+  let blocks = 0;
+  for (const item of (sub.items && sub.items.data) || []) {
+    const pid = item.price && item.price.id;
+    if (pid && pid === PRICE_STORAGE) blocks = item.quantity || 0;
+  }
+  const end = subPeriodEnd(sub);
+  db.prepare(`UPDATE accounts SET stripe_sub_id=?, sub_status=?, sub_period_end=?,
+                     sub_cancel_at_period_end=?, quota_notified=0 WHERE id=?`)
+    .run(sub.id, sub.status || null,
+         end ? new Date(end * 1000).toISOString() : null,
+         sub.cancel_at_period_end ? 1 : 0, accountId);
+
+  // Storage follows the subscription only while it is live. A canceled
+  // subscription leaves the account's existing quota alone, so nobody's photos
+  // are suddenly over the line the moment a card lapses.
+  const live = ['active', 'trialing', 'past_due'].includes(sub.status);
+  // The first invoice is the line the "people joined" notice counts from, so
+  // starting to pay settles whatever was outstanding from the trial rather than
+  // carrying it into the first bill as a surprise.
+  if (live && !wasLive) settleSeatCount(accountId);
+  if (live) {
+    const band = bandOf(seatsUsed(accountId));
+    db.prepare(`UPDATE accounts SET plan=? WHERE id=?`).run(band.id, accountId);
+    db.prepare(`UPDATE accounts SET storage_blocks=? WHERE id=?`).run(blocks, accountId);
+    db.prepare(`UPDATE accounts SET trial_ends=? WHERE id=?`)
+      .run(sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null, accountId);
+  }
+}
+
+// The card summary shown in the app. Only brand, last 4 and expiry are ever
+// stored here — the number and CVC never reach this server at all, because the
+// browser sends them straight to Stripe.
+async function syncCard(accountId, customerId) {
+  if (!stripe || !customerId) return;
+  try {
+    const cust = await stripe.customers.retrieve(customerId, { expand: ['invoice_settings.default_payment_method'] });
+    let pm = cust && cust.invoice_settings && cust.invoice_settings.default_payment_method;
+    if (typeof pm === 'string') pm = await stripe.paymentMethods.retrieve(pm);
+    if (!pm) {
+      const list = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+      pm = list.data[0];
+    }
+    if (!pm || !pm.card) return;
+    const safe = {
+      brand: String(pm.card.brand || 'card').replace(/^./, c => c.toUpperCase()).slice(0, 20),
+      last4: String(pm.card.last4 || '').slice(-4),
+      expMonth: pm.card.exp_month || 0,
+      expYear: pm.card.exp_year || 0,
+      name: String((pm.billing_details && pm.billing_details.name) || '').slice(0, 60),
+    };
+    db.prepare(`UPDATE accounts SET card_json=? WHERE id=?`).run(JSON.stringify(safe), accountId);
+  } catch (e) {
+    console.error('Card sync failed for account', accountId, '-', e.message);
+  }
+}
+
+async function handleStripeEvent(event) {
+  const o = event.data.object;
+  switch (event.type) {
+
+    case 'checkout.session.completed': {
+      // metadata.accountId is set when the session is created, and is the only
+      // thing that ties an anonymous Checkout back to an account.
+      const accountId = parseInt((o.metadata && o.metadata.accountId) || 0, 10);
+      if (!accountId) break;
+      if (o.customer) {
+        db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(o.customer, accountId);
+      }
+      if (o.subscription && stripe) {
+        const sub = await stripe.subscriptions.retrieve(String(o.subscription));
+        applySubscription(accountId, sub);
+      }
+      await syncCard(accountId, o.customer);
+      break;
+    }
+
+    case 'customer.subscription.created':
+    case 'customer.subscription.updated':
+    case 'customer.subscription.deleted': {
+      let a = acctByCustomer(o.customer);
+      if (!a) {
+        const id = parseInt((o.metadata && o.metadata.accountId) || 0, 10);
+        if (id) {
+          db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(o.customer, id);
+          a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
+        }
+      }
+      if (!a) break;
+      applySubscription(a.id, o);
+      break;
+    }
+
+    case 'invoice.paid': {
+      const a = acctByCustomer(o.customer);
+      if (!a) break;
+      db.prepare(`UPDATE accounts SET sub_status='active', quota_notified=0 WHERE id=?`).run(a.id);
+      // The bill has gone out at the current headcount, so that headcount is
+      // the new baseline: "2 people joined since your last invoice" has to go
+      // quiet once that invoice has actually been raised.
+      settleSeatCount(a.id);
+      await syncCard(a.id, o.customer);
+      break;
+    }
+
+    case 'invoice.payment_failed': {
+      const a = acctByCustomer(o.customer);
+      if (!a) break;
+      db.prepare(`UPDATE accounts SET sub_status='past_due' WHERE id=?`).run(a.id);
+      console.warn(`Payment failed for account ${a.id} (${a.email})`);
+      break;
+    }
+
+    case 'payment_method.attached':
+    case 'payment_method.detached': {
+      const a = acctByCustomer(o.customer);
+      if (!a) break;
+      if (event.type === 'payment_method.detached') {
+        db.prepare(`UPDATE accounts SET card_json=NULL WHERE id=?`).run(a.id);
+      } else {
+        await syncCard(a.id, o.customer);
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+// A customer record per account, created lazily on first checkout.
+async function ensureCustomer(account) {
+  if (account.stripe_customer_id) return account.stripe_customer_id;
+  const c = await stripe.customers.create({
+    email: account.email,
+    name: account.company || account.name,
+    metadata: { accountId: String(account.id) },
+  });
+  db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(c.id, account.id);
+  return c.id;
+}
+
+// Rewrites a live subscription to the three lines there are: the tier's
+// service fee at quantity one, its per-person rate at quantity (headcount − 1),
+// and storage blocks. Which tier is never a question — priceFor answers it from
+// the headcount, so an account that grows into a cheaper tier is moved onto it
+// here, and Stripe prorates the difference like any other change.
+async function setSubscriptionItems(subId, people, blocks) {
+  const sub = await stripe.subscriptions.retrieve(subId);
+  const p = priceFor(people || 1);
+  const ids = priceIdsFor(p.tier.id);
+  // Find whatever fee and seat lines are on there now, whichever tier they
+  // came from: moving tiers means reusing the item and changing its price,
+  // never adding a second fee line beside the first.
+  const feeItem   = sub.items.data.find(i => isFeePrice(i.price && i.price.id));
+  const seatItem  = sub.items.data.find(i => isSeatPrice(i.price && i.price.id));
+  const storeItem = sub.items.data.find(i => i.price && i.price.id === PRICE_STORAGE);
+  const seats = p.billedSeats;
+  const items = [];
+  items.push(feeItem ? { id: feeItem.id, price: ids.fee, quantity: 1 }
+                     : { price: ids.fee, quantity: 1 });
+  if (seats > 0) {
+    items.push(seatItem ? { id: seatItem.id, price: ids.seat, quantity: seats }
+                        : { price: ids.seat, quantity: seats });
+  } else if (seatItem) {
+    items.push({ id: seatItem.id, deleted: true });
+  }
+  if (blocks > 0) {
+    items.push(storeItem ? { id: storeItem.id, price: PRICE_STORAGE, quantity: blocks }
+                         : { price: PRICE_STORAGE, quantity: blocks });
+  } else if (storeItem) {
+    items.push({ id: storeItem.id, deleted: true });
+  }
+  return stripe.subscriptions.update(subId, { items, proration_behavior: 'create_prorations' });
+}
+
+// Is this subscription one we should still treat as paying?
+function subIsLive(a) {
+  return ['active', 'trialing', 'past_due', 'incomplete'].includes(a.sub_status || '');
+}
+
+// Reads are never blocked — an account that stops paying keeps every photo and
+// can still export it. Only NEW uploads stop, and only after the grace period.
+function uploadsAllowed(a) {
+  if (!stripeReady()) return { ok: true };
+  if (subIsLive(a)) return { ok: true };
+  if (a.trial_ends && Date.parse(a.trial_ends) > Date.now()) return { ok: true };
+  if (!a.sub_status) {
+    // A belt-and-braces window for an account whose trial_ends never got set,
+    // measured from signup. It tracks the trial length rather than a second
+    // number nobody would remember to keep in step.
+    const since = Date.parse(a.created_at || '') || 0;
+    if (since && Date.now() - since < TRIAL_DAYS * 86400000) return { ok: true };
+    return { ok: false, reason: 'Your free trial has ended. Pick a plan to keep adding photos — everything already uploaded stays available.' };
+  }
+  const end = a.sub_period_end ? Date.parse(a.sub_period_end) : 0;
+  if (end && Date.now() < end + GRACE_DAYS * 86400000) return { ok: true };
+  return { ok: false, reason: 'Your subscription has ended. Restart it to keep adding photos — everything already uploaded stays available.' };
+}
+
+app.get('/api/billing', auth, fullOnly, async (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  res.json({
+    plan: a.plan || 'crew',
+    seats: seatState(a),
+    youAre: req.role,
+    trialEnds: a.trial_ends,
+    card: a.card_json ? JSON.parse(a.card_json) : null,
+    blocks: a.storage_blocks || 0,
+    subscription: {
+      id: a.stripe_sub_id || null,
+      status: a.sub_status || null,
+      periodEnd: a.sub_period_end || null,
+      cancelAtPeriodEnd: !!a.sub_cancel_at_period_end,
+      live: subIsLive(a),
+    },
+    uploads: uploadsAllowed(a),
+    stripe: {
+      configured: stripeReady(),
+      publishableKey: stripeReady() ? STRIPE_PUB_KEY : '',
+      // The tiers themselves, so the app never carries a second copy of the
+      // prices and never disagrees with the invoice. Where each one takes over
+      // is not sent: it falls out of the fees, and the app works it out the
+      // same way this server does.
+      pricing: { baseSeats: PRICING.baseSeats,
+                 tiers: TIERS.map(t => ({ id: t.id, name: t.name, fee: t.fee,
+                                          rate: t.rate, videoGB: t.videoGB })) },
+      storagePrice: STORAGE_PRICE_USD,
+      subsFrom: SUBS_FROM,
+    },
+  });
+});
+
+// Seats are not bought or released any more — every person on the account is
+// billed, so there is no number to set. Kept as a clear answer rather than a
+// 404, because an older app bundle in somebody's browser will still ask.
+app.post('/api/billing/seats', auth, fullOnly, ownerOnly, (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  res.status(409).json({
+    error: 'Seats are no longer bought separately — everyone on the account is billed, ' +
+           'and the price per person falls as the account grows.',
+    seats: seatState(a),
+  });
+});
+
+app.post('/api/billing/checkout', auth, fullOnly, ownerOnly, async (req, res) => {
+  if (!stripeReady()) {
+    return res.status(503).json({ error: 'Billing is not configured on this server',
+                                  missing: stripeConfigProblems() });
+  }
+  // There is no tier to pick: the headcount decides it. The body may still
+  // carry a plan from an older bundle; it is ignored.
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const people = seatsUsed(a.id);
+  const p = priceFor(people);
+  const plan = p.tier.id;
+  const seats = p.billedSeats;
+  const ids = priceIdsFor(plan);
+  const blocks = req.body.blocks === undefined
+    ? (a.storage_blocks || 0)
+    : Math.max(0, Math.min(500, parseInt(req.body.blocks, 10) || 0));
+
+  // Same guard as the free endpoints: never let a purchase leave the account
+  // holding more video than its headcount allows.
+  const newLimit = (PLAN_VIDEO[plan] || PLAN_VIDEO.crew) + blocks * STORAGE_BLOCK;
+  const used = accountUsage(req.account.id);
+  if (used > newLimit) {
+    return res.status(409).json({ error: 'Free up video storage before starting the subscription',
+                                  used, newLimit });
+  }
+
+  try {
+    const customer = await ensureCustomer(a);
+
+    if (a.stripe_sub_id && subIsLive(a)) {
+      const sub = await setSubscriptionItems(a.stripe_sub_id, people, blocks);
+      applySubscription(a.id, sub);
+      return res.json({ ok: true, updated: true, plan, people, seats, blocks,
+                        total: p.total });
+    }
+
+    // Three lines, reading the way the pricing page does: the tier's service
+    // fee, everyone past the first at that tier's rate, and storage.
+    const line_items = [{ price: ids.fee, quantity: 1 }];
+    if (seats > 0) line_items.push({ price: ids.seat, quantity: seats });
+    if (blocks > 0) line_items.push({ price: PRICE_STORAGE, quantity: blocks });
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer,
+      line_items,
+      allow_promotion_codes: true,
+      client_reference_id: String(a.id),
+      metadata: { accountId: String(a.id), plan, people: String(people),
+                  blocks: String(blocks), total: String(p.total) },
+      subscription_data: { metadata: { accountId: String(a.id) } },
+      success_url: `${PUBLIC_URL}/?billing=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${PUBLIC_URL}/?billing=cancelled`,
+    });
+    res.json({ ok: true, url: session.url, id: session.id });
+  } catch (e) {
+    console.error('Checkout failed:', e.message);
+    res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
+  }
+});
+
+// The Stripe-hosted page for updating a card, seeing invoices, or cancelling.
+app.post('/api/billing/portal', auth, fullOnly, ownerOnly, async (req, res) => {
+  if (!stripeReady()) {
+    return res.status(503).json({ error: 'Billing is not configured on this server',
+                                  missing: stripeConfigProblems() });
+  }
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  if (!a.stripe_customer_id) {
+    return res.status(409).json({ error: 'No billing account yet — pick a plan first' });
+  }
+  try {
+    const session = await stripe.billingPortal.sessions.create({
+      customer: a.stripe_customer_id,
+      return_url: `${PUBLIC_URL}/?billing=return`,
+    });
+    res.json({ ok: true, url: session.url });
+  } catch (e) {
+    console.error('Portal failed:', e.message);
+    res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
+  }
+});
+
+// Cancelling. Never immediate: the customer has paid through the end of the
+// period, so that is what they get. Stripe is told to stop at the period end,
+// and until then nothing about the account changes.
+function subStateOf(accountId) {
+  const a = db.prepare(`SELECT stripe_sub_id, sub_status, sub_period_end,
+                               sub_cancel_at_period_end, plan, trial_ends, created_at
+                          FROM accounts WHERE id=?`).get(accountId);
+  return {
+    id: a.stripe_sub_id || null,
+    status: a.sub_status || null,
+    periodEnd: a.sub_period_end || null,
+    cancelAtPeriodEnd: !!a.sub_cancel_at_period_end,
+    live: subIsLive(a),
+  };
+}
+
+// Without a processor there is no Stripe period to run out, so the promise the
+// app makes — "until the end of the month" — is the one it has to keep itself.
+function endOfThisMonth() {
+  const n = new Date();
+  return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1) - 1).toISOString();
+}
+
+app.post('/api/billing/cancel', auth, fullOnly, ownerOnly, async (req, res) => {
+  const reason = String((req.body || {}).reason || '').slice(0, 500).trim() || null;
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+
+  if (stripeReady()) {
+    if (!a.stripe_sub_id || !subIsLive(a)) {
+      return res.status(409).json({ error: 'There is no active subscription to cancel' });
+    }
+    if (a.sub_cancel_at_period_end) {
+      return res.status(409).json({ error: 'This subscription is already set to end',
+                                    subscription: subStateOf(a.id) });
+    }
+    try {
+      const sub = await stripe.subscriptions.update(a.stripe_sub_id, {
+        cancel_at_period_end: true,
+        ...(reason ? { cancellation_details: { comment: reason } } : {}),
+      });
+      applySubscription(a.id, sub);
+    } catch (e) {
+      console.error('Cancel failed:', e.message);
+      return res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
+    }
+  } else {
+    // Local billing: nothing to tell a processor, but the account still has to
+    // say the same thing to the customer that a Stripe account would.
+    if (!a.card_json && !a.sub_status) {
+      return res.status(409).json({ error: 'There is no active subscription to cancel' });
+    }
+    if (a.sub_cancel_at_period_end) {
+      return res.status(409).json({ error: 'This subscription is already set to end',
+                                    subscription: subStateOf(a.id) });
+    }
+    db.prepare(`UPDATE accounts SET sub_cancel_at_period_end=1, sub_period_end=COALESCE(sub_period_end,?)
+                 WHERE id=?`).run(endOfThisMonth(), a.id);
+  }
+
+  db.prepare(`UPDATE accounts SET cancel_reason=?, cancel_requested_at=? WHERE id=?`)
+    .run(reason, new Date().toISOString(), a.id);
+  const sub = subStateOf(a.id);
+  console.log(`Cancel requested by account ${a.id}${reason ? ` — "${reason}"` : ''}; runs to ${sub.periodEnd || 'end of month'}`);
+  res.json({ ok: true, subscription: sub });
+});
+
+// Changed their mind before the period ran out. Nothing was taken away, so
+// this is a flag flip rather than a new sale.
+app.post('/api/billing/resume', auth, fullOnly, ownerOnly, async (req, res) => {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  if (!a.sub_cancel_at_period_end) {
+    return res.status(409).json({ error: 'This subscription is not ending',
+                                  subscription: subStateOf(a.id) });
+  }
+  const end = a.sub_period_end ? Date.parse(a.sub_period_end) : 0;
+  if (end && Date.now() > end) {
+    return res.status(409).json({ error: 'That subscription has already ended — pick a plan to start again',
+                                  expired: true });
+  }
+  if (stripeReady() && a.stripe_sub_id) {
+    try {
+      const sub = await stripe.subscriptions.update(a.stripe_sub_id, { cancel_at_period_end: false });
+      applySubscription(a.id, sub);
+    } catch (e) {
+      console.error('Resume failed:', e.message);
+      return res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
+    }
+  } else {
+    db.prepare(`UPDATE accounts SET sub_cancel_at_period_end=0 WHERE id=?`).run(a.id);
+  }
+  db.prepare(`UPDATE accounts SET cancel_reason=NULL, cancel_requested_at=NULL WHERE id=?`).run(a.id);
+  res.json({ ok: true, subscription: subStateOf(a.id) });
+});
+
+// Pulls the live state back from Stripe. Used when the browser returns from
+// Checkout, so the app updates without waiting on the webhook.
+app.post('/api/billing/refresh', auth, fullOnly, async (req, res) => {
+  if (!stripeReady()) return res.json({ ok: true, configured: false });
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  if (!a.stripe_customer_id) return res.json({ ok: true, subscription: null });
+  try {
+    const subs = await stripe.subscriptions.list({ customer: a.stripe_customer_id, status: 'all', limit: 5 });
+    const sub = subs.data.find(s => ['active', 'trialing', 'past_due', 'incomplete'].includes(s.status))
+             || subs.data[0];
+    if (sub) applySubscription(a.id, sub);
+    await syncCard(a.id, a.stripe_customer_id);
+    const fresh = db.prepare(`SELECT plan, storage_blocks, sub_status, sub_period_end, card_json FROM accounts WHERE id=?`).get(a.id);
+    res.json({ ok: true, plan: fresh.plan, blocks: fresh.storage_blocks,
+               status: fresh.sub_status, periodEnd: fresh.sub_period_end,
+               card: fresh.card_json ? JSON.parse(fresh.card_json) : null });
+  } catch (e) {
+    console.error('Billing refresh failed:', e.message);
+    res.status(502).json({ error: e.message });
+  }
+});
+
+// Direct plan/card writes. Once Stripe owns the subscription this is no longer
+// the way plans change — /api/billing/checkout is — so it refuses rather than
+// letting the app and Stripe disagree about what the customer is paying for.
+app.put('/api/billing', auth, fullOnly, ownerOnly, (req, res) => {
+  const { plan, card } = req.body || {};
+  const acct = db.prepare(`SELECT stripe_sub_id, sub_status FROM accounts WHERE id=?`).get(req.account.id);
+  const stripeOwns = stripeReady() && acct.stripe_sub_id && subIsLive(acct);
+  // The plan is not settable any more — it is the band the headcount falls
+  // on, written by touchSeatCount. An older bundle may still send one; saying
+  // so plainly beats pretending the request worked.
+  if (plan !== undefined && plan !== bandOf(seatsUsed(req.account.id)).id) {
+    return res.status(409).json({
+      error: 'There is no tier to choose — you are always on whichever one is cheapest ' +
+             'for the people on the account, and we move you the month that changes.',
+      seats: seatState(db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id)) });
+  }
+  if (card !== undefined) {
+    if (stripeOwns || (stripeReady() && card !== null)) {
+      return res.status(409).json({ error: 'Card details are handled by Stripe — use the billing portal',
+                                    usePortal: true });
+    }
+    if (card === null) {
+      db.prepare(`UPDATE accounts SET card_json=NULL WHERE id=?`).run(req.account.id);
+    } else {
+      // Accept only the safe summary fields, whatever was sent
+      const safe = {
+        brand: String(card.brand || 'Card').slice(0, 20),
+        last4: String(card.last4 || '').replace(/\D/g, '').slice(-4),
+        expMonth: parseInt(card.expMonth) || 0,
+        expYear: parseInt(card.expYear) || 0,
+        name: String(card.name || '').slice(0, 60),
+      };
+      if (safe.last4.length !== 4 || safe.expMonth < 1 || safe.expMonth > 12 || safe.expYear < 2020) {
+        return res.status(400).json({ error: 'Invalid card details' });
+      }
+      db.prepare(`UPDATE accounts SET card_json=? WHERE id=?`).run(JSON.stringify(safe), req.account.id);
+    }
+  }
+  const a = db.prepare(`SELECT plan, trial_ends, card_json FROM accounts WHERE id=?`).get(req.account.id);
+  res.json({ plan: a.plan, trialEnds: a.trial_ends, card: a.card_json ? JSON.parse(a.card_json) : null });
+});
+
+// ── Storage quota ───────────────────────────────────────────────
+// Usage is the sum of the blobs an account actually holds, so deleting photos
+// and running the sweep below gives the space straight back. Add-on blocks are
+// 100 GB each, matching what the pricing page promises.
+const GB = 1024 * 1024 * 1024;
+// The quota counts VIDEO only. A photo is compressed to roughly 350 KB on the
+// way in, so a ten-person crew shooting 200 a day each takes three years to
+// reach 500 GB — about $7.70 a month to hold. A cap none of them ever reach
+// earns nothing and loses every comparison against unlimited photo storage.
+// Video is the opposite: clips are stored as recorded, and three 50 MB clips
+// per person per day is roughly 37 GB a year each. That is what fills a
+// bucket, so that is what the plan limits and the add-on blocks are for.
+// Derived from BANDS so the allowance a band shows and the allowance it
+// enforces cannot drift apart.
+const PLAN_VIDEO = Object.fromEntries(BANDS.map(b => [b.id, b.videoGB * GB]));
+const STORAGE_BLOCK = 100 * GB;
+// Photos and documents are unlimited on every plan. This is not a limit a
+// customer can hit by working normally — it is the point at which somebody
+// should look at the account. No upload is ever refused because of it.
+const PLAN_FAIR_USE = { solo: 1024 * GB, crew: 5 * 1024 * GB, company: 20 * 1024 * GB, enterprise: 50 * 1024 * GB };
+const VIDEO_SQL = `mime LIKE 'video/%'`;
+
+function accountQuota(accountId) {
+  const a = db.prepare(`SELECT plan, storage_blocks FROM accounts WHERE id=?`).get(accountId);
+  const base = PLAN_VIDEO[(a && a.plan) || 'crew'] || PLAN_VIDEO.crew;
+  return base + ((a && a.storage_blocks) || 0) * STORAGE_BLOCK;
+}
+
+// Video bytes — the ones the quota is about.
+function accountUsage(accountId) {
+  const row = db.prepare(`SELECT COALESCE(SUM(bytes),0) AS used FROM blobs
+                          WHERE account_id=? AND ${VIDEO_SQL}`).get(accountId);
+  return row ? row.used : 0;
+}
+
+// Everything else: photos and documents, reported but not capped.
+function accountPhotoUsage(accountId) {
+  const row = db.prepare(`SELECT COALESCE(SUM(bytes),0) AS used FROM blobs
+                          WHERE account_id=? AND NOT ${VIDEO_SQL}`).get(accountId);
+  return row ? row.used : 0;
+}
+
+function accountFairUse(accountId) {
+  const a = db.prepare(`SELECT plan FROM accounts WHERE id=?`).get(accountId);
+  return PLAN_FAIR_USE[(a && a.plan) || 'crew'] || PLAN_FAIR_USE.crew;
+}
+
+function quotaState(accountId) {
+  const limit = accountQuota(accountId);
+  const used = accountUsage(accountId);
+  const pct = limit ? Math.min(100, Math.round((used / limit) * 1000) / 10) : 0;
+  const photos = accountPhotoUsage(accountId);
+  const fairUse = accountFairUse(accountId);
+  return { used, limit, remaining: Math.max(0, limit - used), percent: pct,
+           warn: pct >= 80, critical: pct >= 95, full: used >= limit,
+           kind: 'video',
+           // Unlimited, and reported so the office can see it. `fairUseOver`
+           // is a flag to follow up on, never a reason to refuse an upload.
+           photos, fairUse, fairUseOver: photos > fairUse };
+}
+
+app.get('/api/usage', auth, fullOnly, (req, res) => {
+  const q = quotaState(req.account.id);
+  const a = db.prepare(`SELECT plan, storage_blocks FROM accounts WHERE id=?`).get(req.account.id);
+  const files = db.prepare(`SELECT COUNT(*) AS n FROM blobs WHERE account_id=?`).get(req.account.id);
+  res.json({ ...q, plan: a.plan, blocks: a.storage_blocks || 0, files: files.n,
+             blockBytes: STORAGE_BLOCK, uploads: uploadsAllowed(req.account),
+             billingConfigured: stripeReady(), storage: blobStore.backend });
+});
+
+// Buying or releasing 100 GB blocks. Releasing is refused while the account is
+// already using more than the smaller quota would allow.
+app.post('/api/storage-blocks', auth, fullOnly, async (req, res) => {
+  const want = Math.max(0, Math.min(500, parseInt(req.body && req.body.blocks, 10) || 0));
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const newLimit = (PLAN_VIDEO[a.plan] || PLAN_VIDEO.crew) + want * STORAGE_BLOCK;
+  const used = accountUsage(req.account.id);
+  if (used > newLimit) {
+    return res.status(409).json({ error: 'That would leave the account over its limit',
+                                  used, newLimit });
+  }
+
+  // With a live subscription the block count is a quantity on it, so Stripe has
+  // to agree before the quota moves. Without one, this is still a local switch.
+  if (stripeReady() && a.stripe_sub_id && subIsLive(a)) {
+    try {
+      const sub = await setSubscriptionItems(a.stripe_sub_id, seatsUsed(a.id), want);
+      applySubscription(a.id, sub);
+      return res.json({ ok: true, blocks: want, billed: true, ...quotaState(req.account.id) });
+    } catch (e) {
+      console.error('Storage block change failed:', e.message);
+      return res.status(502).json({ error: 'Stripe rejected the change: ' + e.message });
+    }
+  }
+  if (stripeReady() && want > 0) {
+    return res.status(409).json({ error: 'Start the subscription first — storage is added to it',
+                                  useCheckout: true });
+  }
+
+  db.prepare(`UPDATE accounts SET storage_blocks=?, quota_notified=0 WHERE id=?`).run(want, req.account.id);
+  res.json({ ok: true, blocks: want, ...quotaState(req.account.id) });
+});
+
+// Photos removed in the app leave their blobs behind. This sweeps anything the
+// saved state no longer references, which is what makes "export and delete to
+// free space" actually free space.
+app.post('/api/blobs/sweep', auth, fullOnly, async (req, res) => {
+  const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(req.account.id);
+  if (!row) return res.json({ ok: true, removed: 0, freed: 0, skipped: 'no state saved yet' });
+  let state = null;
+  try { state = JSON.parse(row.data); } catch (e) { return res.status(400).json({ error: 'State unreadable' }); }
+
+  const keep = new Set();
+  const walkPhotos = list => (list || []).forEach(x => { if (x && x.blobId) keep.add(x.blobId); });
+  (state.projects || []).forEach(p => {
+    (p.phases || []).forEach(ph => walkPhotos(ph.photos));
+    walkPhotos(p.documents);
+  });
+  ['photos', 'phases', 'projects'].forEach(k => walkPhotos((state.trash || {})[k]));
+
+  const rows = db.prepare(`SELECT id, bytes FROM blobs WHERE account_id=?`).all(req.account.id);
+  let removed = 0, freed = 0;
+  for (const b of rows) {
+    if (keep.has(b.id)) continue;
+    await blobStore.del(req.account.id, b.id);
+    db.prepare(`DELETE FROM blobs WHERE account_id=? AND id=?`).run(req.account.id, b.id);
+    removed++; freed += b.bytes || 0;
+  }
+  if (removed) db.prepare(`UPDATE accounts SET quota_notified=0 WHERE id=?`).run(req.account.id);
+  res.json({ ok: true, removed, freed, ...quotaState(req.account.id) });
+});
+
+// ── Photo storage ────────────────────────────────────────────────────────────
+// Pixels are objects keyed by the content hash the client computed. The state
+// document keeps only metadata, so it stays small no matter how many photos an
+// account holds.
+//
+// Two backends. With R2 credentials set, photos go to Cloudflare R2; without
+// them they stay on local disk, which is what a self-hosted or LAN install
+// wants. Reads try R2 first and fall back to disk, so switching a running
+// server over to R2 costs nothing: old photos keep serving from disk until
+// `node tools/migrate-blobs.js` moves them.
+//
+//   R2_ACCOUNT_ID         Cloudflare account id
+//   R2_ACCESS_KEY_ID      R2 API token id
+//   R2_SECRET_ACCESS_KEY  R2 API token secret
+//   R2_BUCKET             bucket name
+//   R2_ENDPOINT           optional override (an S3-compatible stand-in)
+const BLOB_DIR = path.join(DATA_DIR, 'blobs');
+fs.mkdirSync(BLOB_DIR, { recursive: true });
+
+const R2_CFG = {
+  accountId:       process.env.R2_ACCOUNT_ID || '',
+  accessKeyId:     process.env.R2_ACCESS_KEY_ID || '',
+  secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
+  bucket:          process.env.R2_BUCKET || '',
+  endpoint:        process.env.R2_ENDPOINT || '',
+};
+const r2 = (R2_CFG.accessKeyId && R2_CFG.secretAccessKey && R2_CFG.bucket &&
+            (R2_CFG.accountId || R2_CFG.endpoint)) ? makeR2(R2_CFG) : null;
+
+function r2ConfigProblems() {
+  const missing = [];
+  if (!R2_CFG.accessKeyId) missing.push('R2_ACCESS_KEY_ID');
+  if (!R2_CFG.secretAccessKey) missing.push('R2_SECRET_ACCESS_KEY');
+  if (!R2_CFG.bucket) missing.push('R2_BUCKET');
+  if (!R2_CFG.accountId && !R2_CFG.endpoint) missing.push('R2_ACCOUNT_ID');
+  return missing;
+}
+
+function blobPath(accountId, id) {
+  return path.join(BLOB_DIR, String(accountId), id.replace(/[^a-zA-Z0-9_-]/g, '') + '.bin');
+}
+function blobKey(accountId, id) {
+  return `blobs/${accountId}/${String(id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+}
+
+const blobStore = {
+  backend: r2 ? 'r2' : 'disk',
+
+  async put(accountId, id, buf, mime) {
+    if (r2) { await r2.put(blobKey(accountId, id), buf, mime); return; }
+    fs.mkdirSync(path.join(BLOB_DIR, String(accountId)), { recursive: true });
+    fs.writeFileSync(blobPath(accountId, id), buf);
+  },
+
+  // R2 first, then disk. The fallback is what lets a server switch backends
+  // without a maintenance window, and it costs one 404 per un-migrated photo.
+  async get(accountId, id) {
+    if (r2) {
+      const hit = await r2.get(blobKey(accountId, id));
+      if (hit) return hit;
+    }
+    const file = blobPath(accountId, id);
+    if (fs.existsSync(file)) return fs.readFileSync(file);
+    return null;
+  },
+
+  // Removes from both, because a half-migrated account can hold either.
+  async del(accountId, id) {
+    if (r2) { try { await r2.del(blobKey(accountId, id)); } catch (e) { /* best effort */ } }
+    try { fs.unlinkSync(blobPath(accountId, id)); } catch (e) {}
+  },
+
+  async delAccount(accountId) {
+    if (r2) {
+      try {
+        const keys = await r2.list(`blobs/${accountId}/`);
+        for (const k of keys) { try { await r2.del(k); } catch (e) {} }
+      } catch (e) { console.error('R2 cleanup failed for account', accountId, '-', e.message); }
+    }
+    try { fs.rmSync(path.join(BLOB_DIR, String(accountId)), { recursive: true, force: true }); } catch (e) {}
+  },
+};
+
+// ── Health ───────────────────────────────────────────────────────────────────
+// /api/ping answers "is a process listening". /api/health answers "can this
+// server still do its job", which is the question a monitor actually wants
+// asked. The distinction matters at 6am when crews are on site: a process that
+// is up but whose disk is full accepts connections and loses photos.
+//
+// Two severities, and they are not the same alarm:
+//
+//   fail  — customers are affected right now. The endpoint returns 503, and an
+//           external uptime monitor pages immediately.
+//   warn  — nothing is broken yet but something will break. Still 200, because
+//           a stale backup is no reason to pull the server out of rotation;
+//           the watchdog is what notices these and tells you at a civil hour.
+//
+// The public body is deliberately thin — up/degraded/down and nothing else.
+// Free disk, backup age and storage configuration are operational intelligence
+// and are only returned to loopback (where the watchdog runs) or to a caller
+// holding HEALTH_TOKEN.
+const HEALTH_TOKEN = process.env.HEALTH_TOKEN || '';
+const BACKUP_STATE = path.join(DATA_DIR, 'backup-state.json');
+const BACKUP_STALE_H  = Number(process.env.BACKUP_STALE_HOURS || 36);   // nightly + slack
+const RESTORE_STALE_D = Number(process.env.RESTORE_STALE_DAYS || 10);   // weekly + slack
+
+// The probe row exists so the check can prove the database is *writable*.
+// A read-only database — a full disk, a bad remount — still answers SELECTs
+// perfectly well, which is exactly why read-only checks miss the outage.
+db.exec(`CREATE TABLE IF NOT EXISTS health_probe (id INTEGER PRIMARY KEY, at TEXT NOT NULL)`);
+try { db.prepare(`INSERT OR IGNORE INTO health_probe (id, at) VALUES (1, ?)`).run(now()); } catch (e) {}
+
+function readBackupState() {
+  try { return JSON.parse(fs.readFileSync(BACKUP_STATE, 'utf8')); } catch (e) { return null; }
+}
+const hoursSince = iso => (Date.now() - Date.parse(iso)) / 3600000;
+
+// R2 is a network round trip, so the answer is held briefly. A monitor on a
+// 60s interval must not turn into a paid request every minute, and a bucket
+// does not usually recover within one of them either.
+let _storageCache = { at: 0, result: null };
+async function checkStorage() {
+  if (Date.now() - _storageCache.at < 45000 && _storageCache.result) return _storageCache.result;
+  let result;
+  if (r2) {
+    try {
+      const r = await r2.check();
+      result = r.ok
+        ? { name: 'storage', level: 'ok', detail: `R2 bucket "${R2_CFG.bucket}" reachable` }
+        : { name: 'storage', level: 'fail', detail: `R2 refused the request (${r.status}). Uploads are failing.` };
+    } catch (e) {
+      result = { name: 'storage', level: 'fail', detail: 'R2 unreachable: ' + e.message };
+    }
+  } else {
+    try {
+      const probe = path.join(BLOB_DIR, '.health');
+      fs.writeFileSync(probe, String(Date.now()));
+      fs.unlinkSync(probe);
+      result = { name: 'storage', level: 'ok', detail: 'local disk writable' };
+    } catch (e) {
+      result = { name: 'storage', level: 'fail', detail: 'photo directory not writable: ' + e.message };
+    }
+  }
+  _storageCache = { at: Date.now(), result };
+  return result;
+}
+
+function checkDatabase() {
+  try {
+    db.prepare(`SELECT COUNT(*) AS n FROM accounts`).get();
+    db.prepare(`UPDATE health_probe SET at=? WHERE id=1`).run(now());
+    return { name: 'database', level: 'ok', detail: 'readable and writable' };
+  } catch (e) {
+    return { name: 'database', level: 'fail', detail: 'database unusable: ' + e.message };
+  }
+}
+
+function checkDisk() {
+  let st;
+  try { st = fs.statfsSync(DATA_DIR); }
+  catch (e) { return { name: 'disk', level: 'ok', detail: 'not measurable on this filesystem' }; }
+  const free = st.bavail * st.bsize;
+  const total = st.blocks * st.bsize;
+  const pct = total ? (free / total) * 100 : 100;
+  const human = Math.round(free / 1e9 * 10) / 10 + ' GB free of ' + Math.round(total / 1e9) + ' GB';
+  // Photos arrive in bursts — a crew empties a phone at the end of a shift —
+  // so "nearly full" has to fire while there is still room to absorb one.
+  if (pct < 5)  return { name: 'disk', level: 'fail', detail: 'disk almost full: ' + human, free, pct };
+  if (pct < 15) return { name: 'disk', level: 'warn', detail: 'disk filling: ' + human, free, pct };
+  return { name: 'disk', level: 'ok', detail: human, free, pct };
+}
+
+function checkBackup() {
+  const s = readBackupState();
+  if (!s || !s.lastSuccess) {
+    return { name: 'backup', level: 'warn',
+             detail: 'no backup has ever completed — run: node tools/backup.js' };
+  }
+  const age = hoursSince(s.lastSuccess);
+  if (age > BACKUP_STALE_H) {
+    return { name: 'backup', level: 'warn',
+             detail: `last backup was ${Math.round(age)}h ago (expected within ${BACKUP_STALE_H}h)`,
+             lastSuccess: s.lastSuccess };
+  }
+  return { name: 'backup', level: 'ok', detail: `last backup ${Math.round(age)}h ago`,
+           lastSuccess: s.lastSuccess, keptObjects: s.kept };
+}
+
+// A backup nobody has restored is a hope, not a backup. This is the check that
+// turns it back into one.
+function checkRestore() {
+  const s = readBackupState();
+  if (!s || !s.lastRestoreCheck) {
+    return { name: 'restore', level: 'warn',
+             detail: 'no backup has ever been test-restored — run: node tools/restore-check.js' };
+  }
+  const days = hoursSince(s.lastRestoreCheck) / 24;
+  if (s.lastRestoreOk === false) {
+    // 'warn', not 'fail', and the distinction is deliberate. A broken backup
+    // is an emergency for the business but it is NOT an outage: the server is
+    // serving customers perfectly well. Returning 503 here would have an
+    // uptime monitor page for a downed site that isn't down, and a load
+    // balancer pull a healthy machine out of rotation — turning a backup
+    // problem into a real one. `urgent` is how it still gets escalated: the
+    // watchdog treats an urgent warning as a high-priority push rather than
+    // a line in the morning summary.
+    return { name: 'restore', level: 'warn', urgent: true,
+             detail: 'the last test restore FAILED: ' + (s.lastRestoreError || 'see the log') };
+  }
+  if (days > RESTORE_STALE_D) {
+    return { name: 'restore', level: 'warn',
+             detail: `last verified restore was ${Math.round(days)} days ago` };
+  }
+  return { name: 'restore', level: 'ok', detail: `restore verified ${Math.round(days)} days ago` };
+}
+
+const isLoopback = req => {
+  const ip = (req.socket && req.socket.remoteAddress) || '';
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+};
+
+app.get('/api/health', async (req, res) => {
+  const checks = [checkDatabase(), await checkStorage(), checkDisk(), checkBackup(), checkRestore()];
+  const failed = checks.filter(c => c.level === 'fail');
+  const warned = checks.filter(c => c.level === 'warn');
+  const urgent = warned.filter(c => c.urgent);
+  const status = failed.length ? 'down' : warned.length ? 'degraded' : 'up';
+
+  const trusted = isLoopback(req) ||
+                  (HEALTH_TOKEN && req.query.token === HEALTH_TOKEN);
+  const body = { ok: !failed.length, status };
+  if (urgent.length) body.urgent = true;
+  if (trusted) {
+    body.checks = checks;
+    body.uptimeSeconds = Math.round(process.uptime());
+    body.storage = blobStore.backend;
+    body.version = APP_VERSION;
+  } else if (failed.length || warned.length) {
+    // Enough for a human reading a status page to know who to call, without
+    // telling an anonymous caller which part of the system is weak.
+    body.summary = failed.length ? 'service degraded' : 'operating normally, maintenance due';
+  }
+  res.status(failed.length ? 503 : 200).json(body);
+});
+
+app.get('/api/blobs', auth, fullOnly, (req, res) => {
+  const rows = db.prepare(`SELECT id FROM blobs WHERE account_id=?`).all(req.account.id);
+  res.json({ ids: rows.map(r => r.id) });
+});
+
+// ── What may be stored, and how big ─────────────────────────────────────────
+// Video is an order of magnitude heavier than a photo, so it gets its own cap.
+// Both are deliberately generous: a job-site clip off a modern phone is often
+// 40–80MB for half a minute at 4K.
+const PHOTO_MAX_BYTES = 25 * 1024 * 1024;
+const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+const ALLOWED_MIME = /^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|quicktime|webm|x-matroska|3gpp|mpeg))$/i;
+
+function mimeKind(mime) { return /^video\//i.test(mime || '') ? 'video' : 'photo'; }
+function maxBytesFor(mime) { return mimeKind(mime) === 'video' ? VIDEO_MAX_BYTES : PHOTO_MAX_BYTES; }
+function cleanMime(raw, fallback) {
+  const m = String(raw || fallback || 'image/jpeg').split(';')[0].trim().slice(0, 40);
+  return ALLOWED_MIME.test(m) ? m : null;
+}
+
+// Shared by the JSON and the raw upload paths so they cannot drift apart.
+async function storeBlob(account, id, buf, mime, res) {
+  if (!buf || !buf.length) { res.status(400).json({ error: 'Empty payload' }); return false; }
+  const cap = maxBytesFor(mime);
+  if (buf.length > cap) {
+    res.status(413).json({
+      error: `${mimeKind(mime) === 'video' ? 'Video' : 'Photo'} too large`,
+      bytes: buf.length, max: cap,
+    });
+    return false;
+  }
+  // 507 rather than 400: the request is fine, there is simply no room. The app
+  // keeps the file on the device and retries once space is freed or bought.
+  // Photos and documents are unlimited, so only a video can be turned away.
+  if (mimeKind(mime) === 'video') {
+    const q = quotaState(account.id);
+    if (q.used + buf.length > q.limit) {
+      res.status(507).json({ error: 'Video storage full', used: q.used, limit: q.limit,
+                             needed: buf.length, kind: 'video' });
+      return false;
+    }
+  }
+  // The row goes in only after the bytes are safely stored. Doing it the other
+  // way round would let a failed upload count against the customer's quota and
+  // leave a row pointing at nothing.
+  try {
+    await blobStore.put(account.id, id, buf, mime);
+  } catch (e) {
+    console.error('Blob store failed:', e.message);
+    res.status(502).json({ error: 'Could not store the file — it is safe on the device. Try again shortly.' });
+    return false;
+  }
+  db.prepare(`INSERT INTO blobs (id, account_id, mime, bytes, created_at) VALUES (?,?,?,?,?)`)
+    .run(id, account.id, mime, buf.length, now());
+  return true;
+}
+
+// Raw binary upload. Base64 inflates a payload by a third and has to be held in
+// memory as a string before decoding, which a 150MB clip will not survive on a
+// small box. Videos come through here; photos keep using the JSON route.
+// A crew phone may push bytes here too: a clip is far too big to travel as a
+// data URL inside the field upload payload, so the field app stores it here and
+// then sends a record that points at it. Field sessions get no other API.
+function fullOrField(req, res, next) {
+  if (req.scope === 'full' || req.scope === 'field') return next();
+  return res.status(403).json({ error: 'This session does not have upload access' });
+}
+
+app.post('/api/blob/:id/raw',
+  auth, fullOrField,
+  express.raw({ type: () => true, limit: VIDEO_MAX_BYTES + 1024 * 1024 }),
+  async (req, res) => {
+    const allowed = uploadsAllowed(req.account);
+    if (!allowed.ok) return res.status(402).json({ error: allowed.reason, billing: true });
+
+    const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!id) return res.status(400).json({ error: 'Missing id' });
+
+    const have = db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, id);
+    if (have) return res.json({ ok: true, id, deduped: true });
+
+    const mime = cleanMime(req.get('x-blob-mime') || req.get('content-type'));
+    if (!mime) return res.status(415).json({ error: 'Unsupported file type' });
+
+    if (!await storeBlob(req.account, id, req.body, mime, res)) return;
+    res.json({ ok: true, id, bytes: req.body.length, kind: mimeKind(mime),
+               usage: quotaState(req.account.id), stored: blobStore.backend });
+  });
+
+app.post('/api/blob', auth, fullOnly, canWrite, async (req, res) => {
+  // 402 rather than 403: this is a billing state, not a permissions problem.
+  // Existing photos stay readable and exportable either way.
+  const allowed = uploadsAllowed(req.account);
+  if (!allowed.ok) return res.status(402).json({ error: allowed.reason, billing: true });
+
+  const b = req.body || {};
+  const id = String(b.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!id) return res.status(400).json({ error: 'Missing id' });
+  const data = String(b.data || '');
+  if (!data) return res.status(400).json({ error: 'Missing data' });
+
+  // already stored? the hash is the content, so there is nothing to do
+  const have = db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, id);
+  if (have) return res.json({ ok: true, id, deduped: true });
+
+  const buf = Buffer.from(data, 'base64');
+  const mime = cleanMime(b.mime);
+  if (!mime) return res.status(415).json({ error: 'Unsupported file type' });
+
+  if (!await storeBlob(req.account, id, buf, mime, res)) return;
+  res.json({ ok: true, id, bytes: buf.length, kind: mimeKind(mime),
+             usage: quotaState(req.account.id), stored: blobStore.backend });
+});
+
+// Hand the page a short-lived token it can put in a <video src>.
+app.get('/api/media-token', auth, fullOnly, (req, res) => {
+  res.json(issueMediaToken(req.account.id));
+});
+
+// `fullOnly` is deliberately absent: a media token carries scope 'media', which
+// is not 'full', and the token itself is the permission.
+app.get('/api/blob/:id', authOrMediaToken, async (req, res) => {
+  if (req.scope !== 'media' && req.scope !== 'full') {
+    return res.status(403).json({ error: 'This session does not have full access' });
+  }
+  const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const row = db.prepare(`SELECT mime FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  let buf;
+  try {
+    buf = await blobStore.get(req.account.id, id);
+  } catch (e) {
+    console.error('Blob fetch failed:', e.message);
+    return res.status(502).json({ error: 'Storage is unreachable right now' });
+  }
+  if (!buf) return res.status(404).json({ error: 'Not found' });
+
+  const mime = row.mime || 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  // Range support is not an optimisation for video, it is the price of entry:
+  // Safari will not play a <video> whose source answers 200 to a Range request,
+  // and no browser can seek without it. Served for every blob so a half-watched
+  // clip resumes rather than re-downloading.
+  res.setHeader('Accept-Ranges', 'bytes');
+
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.setHeader('Content-Range', `bytes */${buf.length}`);
+      return res.status(416).end();
+    }
+    let start, end;
+    if (m[1] === '') {
+      // "bytes=-500" — the last 500 bytes, which is how players read an MP4's
+      // moov atom when it was written at the end of the file.
+      const want = Number(m[2]);
+      start = Math.max(0, buf.length - want);
+      end = buf.length - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? buf.length - 1 : Math.min(Number(m[2]), buf.length - 1);
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= buf.length) {
+      res.setHeader('Content-Range', `bytes */${buf.length}`);
+      return res.status(416).end();
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    return res.end(buf.subarray(start, end + 1));
+  }
+
+  res.setHeader('Content-Length', String(buf.length));
+  res.send(buf);
+});
+
+// ── Invites: let someone upload photos without an account ────────────────────
+// An invite is a signed-in user handing out one tokenised link. Opening it on a
+// phone gives a plain upload page — pick from the camera roll, send. Photos land
+// in invite_uploads and the app pulls them into the right phase on its next poll.
+// The token is the only credential, so it is long, scoped to one project (and
+// usually one phase), and expires.
+
+function inviteBaseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  return `${proto}://${req.get('host')}`;
+}
+
+// Email is optional. With SMTP_URL set and nodemailer installed the invite is
+// sent for you; without either, the app hands the user the link to send however
+// they like. Neither case is an error.
+let _mailer = null;
+let _mailerTried = false;
+function getMailer() {
+  if (_mailerTried) return _mailer;
+  _mailerTried = true;
+  if (!process.env.SMTP_URL) return null;
+  try {
+    const nodemailer = require('nodemailer');
+    _mailer = nodemailer.createTransport(process.env.SMTP_URL);
+  } catch (e) {
+    console.warn('SMTP_URL is set but nodemailer is not installed — run: npm install nodemailer');
+    _mailer = null;
+  }
+  return _mailer;
+}
+
+async function sendInviteEmail(to, name, link, target, company) {
+  const mailer = getMailer();
+  if (!mailer) return false;
+  const text = [
+    `Hi ${name},`, '',
+    `${company} needs job site photos for ${target}.`, '',
+    link, '',
+    'Open that on your phone, tap Choose Photos, pick them from your camera roll and send.',
+    'No app to install and no account to make.', '',
+  ].join('\n');
+  try {
+    await mailer.sendMail({
+      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+      to, subject: `Photos needed: ${target}`, text,
+    });
+    return true;
+  } catch (e) {
+    console.warn('Invite email failed:', e.message);
+    return false;
+  }
+}
+
+// The owner is told a seat was bought for them, in money and in plain words,
+// with the way back out in the same message. A charge nobody saw coming is the
+// one that ends up as a chargeback and a bad review.
+// Nobody is billed for a person they did not hire, but a bill that moves on
+// its own still deserves a sentence before the invoice rather than after it.
+// The headcount the last invoice went out on, recovered from the count now
+// and how many have joined since — so the email can tell whether this change
+// moved the account onto a different tier.
+const was = (a, people) => Math.max(1, people - (a.__added || 0));
+
+async function sendSeatChangeEmail(a, added, wasTotal, nowTotal) {
+  const mailer = getMailer();
+  a = { ...a, __added: added };
+  if (!mailer || !a.email || !added) return false;
+  const people = seatsUsed(a.id);
+  const text = [
+    `Hi ${a.name || 'there'},`, '',
+    `${added} ${added === 1 ? 'person has' : 'people have'} started using BuildLogger on your account.`,
+    `That takes you to ${people} ${people === 1 ? 'person' : 'people'}, so your next invoice goes`,
+    `from $${wasTotal} to $${nowTotal} a month, prorated from the day each of them started.`, '',
+    `Nobody was asked to wait while this was sorted out — they were working the same day.`, '',
+    ...(priceFor(people).tier.id !== priceFor(was(a, people)).tier.id
+      ? [`That also moved you onto ${priceFor(people).tier.name}, which is cheaper per person`,
+         `than where you were. We do that for you — there is nothing to pick.`, '']
+      : []),
+    `People get cheaper as the account grows: the next one after this costs`,
+    `$${nextSeatPrice(people)} a month${priceFor(people).above
+      ? `, and at ${TIER_STARTS[priceFor(people).tierIndex + 1]} people you move onto `
+        + `${priceFor(people).above.tier.name} and they get cheaper again`
+      : ''}.`, '',
+    `If somebody should not be on the account, take them off in Your Team and the`,
+    `bill comes straight back down.`, '',
+    'BuildLogger',
+  ].join('\n');
+  try {
+    await mailer.sendMail({
+      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+      to: a.email,
+      subject: `${added} ${added === 1 ? 'person' : 'people'} added — your next invoice is $${nowTotal}`,
+      text,
+    });
+    return true;
+  } catch (e) {
+    console.warn('Seat change email failed:', e.message);
+    return false;
+  }
+}
+
+// Joining the team is a different message from "send me photos": this one ends
+// in a login the person keeps.
+async function sendJoinEmail(to, name, link, company, role) {
+  const mailer = getMailer();
+  if (!mailer) return false;
+  const what = role === 'sub'
+    ? `${company} has given you access to job photos on BuildLogger.`
+    : `${company} has set you up with your own BuildLogger sign-in.`;
+  const text = [
+    `Hi ${name || 'there'},`, '', what, '',
+    'Open this link and pick a password:', link, '',
+    'After that you sign in with your own email address and password.', '',
+  ].join('\n');
+  try {
+    await mailer.sendMail({
+      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+      to, subject: `Your BuildLogger sign-in for ${company}`, text,
+    });
+    return true;
+  } catch (e) {
+    console.warn('Join email failed:', e.message);
+    return false;
+  }
+}
+
+app.post('/api/invites', auth, fullOnly, canWrite, async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!email.includes('@')) return res.status(400).json({ error: 'A valid email is required' });
+  if (!b.projectId) return res.status(400).json({ error: 'Missing project' });
+
+  const days = Math.min(365, Math.max(1, parseInt(b.expiresDays, 10) || 30));
+  const token = crypto.randomBytes(24).toString('base64url');
+  const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+
+  db.prepare(`INSERT INTO invites
+      (account_id, token, email, name, project_id, project_name, phase_id, phase_name, expires_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run(req.account.id, token, email, String(b.name || '').slice(0, 80),
+         String(b.projectId), String(b.projectName || '').slice(0, 120),
+         b.phaseId ? String(b.phaseId) : null, b.phaseName ? String(b.phaseName).slice(0, 120) : null,
+         expiresAt, now());
+
+  const link = `${inviteBaseUrl(req)}/invite?t=${token}`;
+  const target = b.phaseName ? `${b.projectName} — ${b.phaseName}` : (b.projectName || 'your project');
+  const emailed = await sendInviteEmail(email, b.name || email.split('@')[0], link, target, req.account.company);
+
+  res.json({ ok: true, token, link, emailed, expiresAt });
+});
+
+app.get('/api/invites', auth, fullOnly, (req, res) => {
+  const rows = db.prepare(
+    `SELECT id, email, name, project_id, project_name, phase_id, phase_name, expires_at, created_at, revoked, used_count
+       FROM invites WHERE account_id=? AND token NOT LIKE 'field-crew:%'
+      ORDER BY id DESC LIMIT 100`).all(req.account.id);
+  res.json({ invites: rows });
+});
+
+app.post('/api/invites/:id/revoke', auth, fullOnly, (req, res) => {
+  db.prepare(`UPDATE invites SET revoked=1 WHERE account_id=? AND id=?`).run(req.account.id, Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ── The invite link itself (no session — the token is the credential) ────────
+function inviteByToken(token) {
+  const row = db.prepare(`SELECT * FROM invites WHERE token=?`).get(String(token || ''));
+  if (!row) return null;
+  if (row.revoked) return null;
+  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) return null;
+  return row;
+}
+
+// ── Approval links ──────────────────────────────────────────────────────────
+// A report, sent to the person who has to accept it. They open a link on their
+// phone, read the document, and press Approve; their name and the time are
+// recorded against it and print on the page from then on.
+//
+// What the link can reach is deliberately tiny: ONE report, as it was rendered
+// when it was shared, plus exactly the photos that appear in it. It carries no
+// session, cannot see the account, cannot list anything, and dies when the
+// owner revokes it or when it expires.
+const SHARE_TTL_DAYS = 30;
+const SHARE_HTML_MAX = 4 * 1024 * 1024;
+
+// The document is written by the account owner, but it is served on our origin
+// to someone who did not write it, so everything that could execute comes out.
+function scrubShareHTML(html) {
+  return String(html || '')
+    .replace(/<\s*(script|iframe|object|embed|link|meta|base|form)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|link|meta|base|form)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
+    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
+    .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
+    .replace(/(href|src|xlink:href)\s*=\s*("|')?\s*javascript:[^"'>\s]*/gi, '$1="#"')
+    .slice(0, SHARE_HTML_MAX);
+}
+
+function shareByToken(token) {
+  const row = db.prepare(`SELECT * FROM shares WHERE token=?`).get(String(token || ''));
+  if (!row) return null;
+  if (row.revoked) return null;
+  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) return null;
+  return row;
+}
+
+function sharePublic(row, origin) {
+  return {
+    token: row.token,
+    url: (origin || '') + '/r/' + row.token,
+    projectId: row.project_id, reportId: row.report_id,
+    title: row.title, projectName: row.project_name,
+    createdAt: row.created_at, expiresAt: row.expires_at,
+    viewedAt: row.viewed_at, views: row.view_count,
+    approvedAt: row.approved_at, approvedName: row.approved_name || '',
+    approvedNote: row.approved_note || '',
+    revoked: !!row.revoked,
+  };
+}
+
+function originOf(req) {
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  return proto + '://' + req.get('host');
+}
+
+// Sharing a report again replaces the old link rather than leaving a second
+// one alive: one report, one link, so revoking means something.
+app.post('/api/reports/share', auth, fullOnly, canWrite, (req, res) => {
+  const b = req.body || {};
+  const projectId = String(b.projectId || '').slice(0, 64);
+  const reportId = String(b.reportId || '').slice(0, 64);
+  if (!projectId || !reportId) return res.status(400).json({ error: 'Which report?' });
+  const html = scrubShareHTML(b.html);
+  if (!html) return res.status(400).json({ error: 'Nothing to share' });
+  // The document's stylesheet travels with it. It comes from our own app, but
+  // it is still served to someone else's browser, so nothing that can fetch
+  // or execute survives.
+  const css = String(b.css || '')
+    .replace(/@import[^;]*;/gi, '')
+    .replace(/expression\s*\(/gi, '')
+    .replace(/url\(\s*["']?\s*(?!data:)[a-z]+:\/\/[^)]*\)/gi, 'none')
+    .slice(0, 400 * 1024);
+  if (String(b.html || '').length > SHARE_HTML_MAX) {
+    return res.status(413).json({ error: 'That report is too large to share as a link' });
+  }
+  // Only the photos that are actually in this document can be fetched through
+  // the link, so a share can never be used to walk the account's library.
+  const ids = Array.isArray(b.blobIds) ? b.blobIds : [];
+  const blobIds = [...new Set(ids.map(x => String(x).replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter(Boolean))].slice(0, 400);
+  const days = Math.max(1, Math.min(365, parseInt(b.days, 10) || SHARE_TTL_DAYS));
+  const token = crypto.randomBytes(24).toString('base64url');
+  const expires = new Date(Date.now() + days * 86400000).toISOString();
+
+  db.prepare(`DELETE FROM shares WHERE account_id=? AND project_id=? AND report_id=?`)
+    .run(req.account.id, projectId, reportId);
+  db.prepare(`INSERT INTO shares (account_id, token, project_id, report_id, title,
+      project_name, html, css, blob_ids, expires_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(req.account.id, token, projectId, reportId,
+         String(b.title || 'Report').slice(0, 160),
+         String(b.projectName || '').slice(0, 160),
+         html, css, JSON.stringify(blobIds), expires, now());
+  const row = db.prepare(`SELECT * FROM shares WHERE token=?`).get(token);
+  res.json({ ok: true, ...sharePublic(row, originOf(req)) });
+});
+
+// Every link this account has out, so the app can show what has been opened
+// and what has been approved.
+app.get('/api/shares', auth, fullOnly, (req, res) => {
+  const rows = db.prepare(`SELECT * FROM shares WHERE account_id=? AND revoked=0
+                           ORDER BY created_at DESC LIMIT 500`).all(req.account.id);
+  const origin = originOf(req);
+  res.json({ shares: rows.map(r => sharePublic(r, origin)) });
+});
+
+app.post('/api/shares/:token/revoke', auth, fullOnly, (req, res) => {
+  const t = String(req.params.token || '');
+  const row = db.prepare(`SELECT * FROM shares WHERE token=? AND account_id=?`)
+    .get(t, req.account.id);
+  if (!row) return res.status(404).json({ error: 'No such link' });
+  db.prepare(`UPDATE shares SET revoked=1 WHERE id=?`).run(row.id);
+  res.json({ ok: true });
+});
+
+// ── What the person with the link can do ────────────────────────────────────
+app.get('/r/:token', (req, res) => {
+  // The document on this page was written by someone else's account. The
+  // scrub on the way in removes anything executable; this makes sure that
+  // even if something slipped through, the browser will not run it.
+  res.setHeader('Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; " +
+    "form-action 'none'; frame-ancestors 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(__dirname, 'public', 'approve.html'));
+});
+
+app.get('/api/share/:token', (req, res) => {
+  const row = shareByToken(req.params.token);
+  if (!row) return res.status(404).json({ error: 'This link has expired or been turned off.' });
+  const acct = db.prepare(`SELECT company FROM accounts WHERE id=?`).get(row.account_id);
+  db.prepare(`UPDATE shares SET view_count=view_count+1, viewed_at=? WHERE id=?`)
+    .run(now(), row.id);
+  res.json({
+    ok: true,
+    company: acct ? acct.company : '',
+    title: row.title, projectName: row.project_name, html: row.html, css: row.css || '',
+    approvedAt: row.approved_at, approvedName: row.approved_name || '',
+    approvedNote: row.approved_note || '',
+  });
+});
+
+app.get('/api/share/:token/blob/:id', async (req, res) => {
+  const row = shareByToken(req.params.token);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  let allowed = [];
+  try { allowed = JSON.parse(row.blob_ids) || []; } catch (e) {}
+  if (!allowed.includes(id)) return res.status(404).json({ error: 'Not found' });
+  const meta = db.prepare(`SELECT mime FROM blobs WHERE account_id=? AND id=?`)
+    .get(row.account_id, id);
+  if (!meta) return res.status(404).json({ error: 'Not found' });
+  let buf;
+  try { buf = await blobStore.get(row.account_id, id); }
+  catch (e) { return res.status(502).json({ error: 'Storage is unreachable right now' }); }
+  if (!buf) return res.status(404).json({ error: 'Not found' });
+  res.setHeader('Content-Type', meta.mime || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.end(buf);
+});
+
+app.post('/api/share/:token/approve', (req, res) => {
+  const row = shareByToken(req.params.token);
+  if (!row) return res.status(404).json({ error: 'This link has expired or been turned off.' });
+  if (row.approved_at) {
+    return res.status(409).json({ error: 'This report has already been approved.',
+                                  approvedAt: row.approved_at, approvedName: row.approved_name });
+  }
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 120);
+  if (name.length < 2) return res.status(400).json({ error: 'Please type your name.' });
+  const note = String((req.body && req.body.note) || '').trim().slice(0, 600);
+  const at = now();
+  db.prepare(`UPDATE shares SET approved_at=?, approved_name=?, approved_note=? WHERE id=?`)
+    .run(at, name, note, row.id);
+  res.json({ ok: true, approvedAt: at, approvedName: name, approvedNote: note });
+});
+
+app.get('/invite', (req, res) => res.sendFile(path.join(__dirname, 'public', 'invite.html')));
+
+app.get('/api/invite/:token', (req, res) => {
+  const inv = inviteByToken(req.params.token);
+  if (!inv) return res.status(404).json({ error: 'This upload link has expired or been turned off.' });
+  const acct = db.prepare(`SELECT company FROM accounts WHERE id=?`).get(inv.account_id);
+  res.json({
+    ok: true, name: inv.name, company: acct ? acct.company : '',
+    projectName: inv.project_name, phaseName: inv.phase_name, expiresAt: inv.expires_at,
+  });
+});
+
+const INVITE_UPLOAD_LIMIT = 40 * 1024 * 1024; // per submission
+
+app.post('/api/invite/:token/photos', (req, res) => {
+  const inv = inviteByToken(req.params.token);
+  if (!inv) return res.status(404).json({ error: 'This upload link has expired or been turned off.' });
+
+  const photos = (req.body && req.body.photos) || [];
+  if (!Array.isArray(photos) || !photos.length) return res.status(400).json({ error: 'No photos received' });
+
+  const clean = photos.slice(0, 60).map(p => ({
+    src:   String(p.src || ''),
+    name:  String(p.name || 'photo.jpg').slice(0, 120),
+    date:  String(p.date || '').slice(0, 40),
+    size:  String(p.size || '').slice(0, 20),
+    bytes: Number(p.bytes) || 0,
+  })).filter(p => p.src.startsWith('data:image/'));
+  if (!clean.length) return res.status(400).json({ error: 'No usable images in that upload' });
+
+  const payload = JSON.stringify({
+    projectId: inv.project_id, phaseId: inv.phase_id,
+    uploader: String((req.body && req.body.uploader) || inv.name || inv.email).slice(0, 80),
+    photos: clean,
+  });
+  if (payload.length > INVITE_UPLOAD_LIMIT) {
+    return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
+  }
+
+  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at) VALUES (?,?,?,?)`)
+    .run(inv.account_id, inv.id, payload, now());
+  db.prepare(`UPDATE invites SET used_count = used_count + 1, last_used_at = ? WHERE id = ?`).run(now(), inv.id);
+
+  res.json({ ok: true, received: clean.length });
+});
+
+// ── App side: pull uploads in, acknowledge once merged ───────────────────────
+app.get('/api/invite-uploads', auth, fullOnly, (req, res) => {
+  const rows = db.prepare(
+    `SELECT id, payload, created_at FROM invite_uploads
+      WHERE account_id=? AND applied=0 ORDER BY id ASC LIMIT 20`).all(req.account.id);
+  const uploads = rows.map(r => {
+    let d = {};
+    try { d = JSON.parse(r.payload); } catch (e) {}
+    return { id: r.id, createdAt: r.created_at, projectId: d.projectId, phaseId: d.phaseId,
+             uploader: d.uploader || '', photos: d.photos || [] };
+  });
+  res.json({ uploads });
+});
+
+app.post('/api/invite-uploads/ack', auth, fullOnly, (req, res) => {
+  const ids = ((req.body && req.body.ids) || []).filter(n => Number.isInteger(n));
+  if (ids.length) {
+    const q = db.prepare(`UPDATE invite_uploads SET applied=1 WHERE account_id=? AND id=?`);
+    ids.forEach(id => q.run(req.account.id, id));
+  }
+  // applied uploads are already inside the customer's state — don't keep a second copy
+  db.prepare(`DELETE FROM invite_uploads WHERE applied=1 AND created_at < ?`)
+    .run(new Date(Date.now() - 7 * 86400000).toISOString());
+  res.json({ ok: true, acked: ids.length });
+});
+
+// ── Admin API ────────────────────────────────────────────────────────────────
+function accountStats(accountId) {
+  const row = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(accountId);
+  if (!row) return { hasData: false };
+  try {
+    const s = JSON.parse(row.data);
+    return {
+      hasData: true, updatedAt: row.updated_at, bytes: row.data.length,
+      projects: (s.projects || []).length, quotes: (s.quotes || []).length,
+      leads: (s.leads || []).length, invoices: (s.invoices || []).length,
+      timeEntries: (s.timeEntries || []).length,
+    };
+  } catch (e) { return { hasData: true, corrupt: true }; }
+}
+
+// ── Field crew API ──────────────────────────────────────────────────────────
+// A crew phone signs in with the company email and a short access code, and
+// gets a scope='field' session. fullOnly() refuses that scope everywhere else,
+// so the only things a field token can reach are the three routes below.
+//
+// Photos land in invite_uploads, the same queue the email-invite links use, so
+// the office app picks them up through the polling it already does.
+
+// Ambiguous characters left out on purpose: this gets read off a screen and
+// typed on a phone, sometimes with gloves on, sometimes in the sun.
+const FIELD_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newFieldCode() {
+  let s = '';
+  for (let i = 0; i < 6; i++) {
+    s += FIELD_CODE_ALPHABET[crypto.randomInt(FIELD_CODE_ALPHABET.length)];
+  }
+  return s;
+}
+
+function fieldCodeFor(accountId) {
+  const a = db.prepare(`SELECT field_code FROM accounts WHERE id=?`).get(accountId);
+  if (a && a.field_code) return a.field_code;
+  const code = newFieldCode();
+  db.prepare(`UPDATE accounts SET field_code=? WHERE id=?`).run(code, accountId);
+  return code;
+}
+
+function fieldInviteId(accountId) {
+  const token = 'field-crew:' + accountId;
+  const row = db.prepare(`SELECT id FROM invites WHERE token=?`).get(token);
+  if (row) return row.id;
+  const info = db.prepare(
+    `INSERT INTO invites (account_id, token, email, name, project_id, project_name, created_at, revoked)
+     VALUES (?,?,?,?,?,?,?,1)`)
+    .run(accountId, token, '', 'Field crew', '', '', now());
+  return Number(info.lastInsertRowid);
+}
+
+function fieldOnly(req, res, next) {
+  if (req.scope !== 'field') return res.status(403).json({ error: 'Field session required' });
+  next();
+}
+
+// The office app: show the code, see the phones using it, and cut them all off.
+app.get('/api/field-code', auth, fullOnly, (req, res) => {
+  const devices = db.prepare(
+    `SELECT id, name, name_key, created_at, last_seen, photos_sent FROM field_devices
+      WHERE account_id=? ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 60`)
+    .all(req.account.id);
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  res.json({ code: fieldCodeFor(req.account.id), devices,
+             crew: fieldSeatNames(req.account.id), seats: seatState(a) });
+});
+
+// Take one crew phone off the account. The seat comes back with it.
+app.delete('/api/field-code/device/:id', auth, fullOnly, ownerOnly, (req, res) => {
+  const d = db.prepare(`SELECT * FROM field_devices WHERE id=? AND account_id=?`)
+    .get(req.params.id, req.account.id);
+  if (!d) return res.status(404).json({ error: 'No such phone on this account' });
+  // Everything that person has signed in with, not just this row: one name is
+  // one seat, so releasing it has to release all of them.
+  const key = (d.name_key || String(d.name || '').toLowerCase().trim());
+  const rows = db.prepare(
+    `SELECT id, token FROM field_devices
+      WHERE account_id=? AND COALESCE(NULLIF(name_key,''), LOWER(TRIM(name)))=?`).all(req.account.id, key);
+  const delSess = db.prepare(`DELETE FROM sessions WHERE token=?`);
+  const delDev = db.prepare(`DELETE FROM field_devices WHERE id=?`);
+  rows.forEach(r => { delSess.run(r.token); delDev.run(r.id); });
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  res.json({ ok: true, removed: rows.length, seats: seatState(a) });
+});
+
+// Rotating signs out every crew phone at once — the point of having it.
+app.post('/api/field-code/rotate', auth, fullOnly, (req, res) => {
+  const code = newFieldCode();
+  db.prepare(`UPDATE accounts SET field_code=? WHERE id=?`).run(code, req.account.id);
+  const tokens = db.prepare(`SELECT token FROM field_devices WHERE account_id=?`).all(req.account.id);
+  const del = db.prepare(`DELETE FROM sessions WHERE token=?`);
+  tokens.forEach(t => del.run(t.token));
+  db.prepare(`DELETE FROM field_devices WHERE account_id=?`).run(req.account.id);
+  res.json({ ok: true, code, signedOut: tokens.length });
+});
+
+app.post('/api/field-login', (req, res) => {
+  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+  const code  = String((req.body && req.body.code) || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const name  = String((req.body && req.body.name) || '').trim().slice(0, 60);
+  if (!email || !code) return res.status(400).json({ error: 'Company email and access code are both required' });
+  if (!name) return res.status(400).json({ error: 'Please enter your name so photos are credited' });
+
+  const acct = db.prepare(`SELECT * FROM accounts WHERE email=?`).get(email);
+  // One message for both failures: a wrong code should not reveal which
+  // company emails exist.
+  const wrong = () => res.status(401).json({ error: 'That email and code do not match. Check with your office.' });
+  if (!acct || acct.role === 'admin') return wrong();
+  const expected = acct.field_code;
+  if (!expected || expected !== code) return wrong();
+
+  const token = createSession(acct.id, 'field');
+  const key = name.toLowerCase().trim();
+  // Same person signing in again — a new phone, a re-install, a second shift —
+  // takes over the row they already have rather than opening a second seat.
+  const existing = db.prepare(
+    `SELECT id, token FROM field_devices WHERE account_id=? AND COALESCE(NULLIF(name_key,''), LOWER(TRIM(name)))=?
+      ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 1`).get(acct.id, key);
+  if (existing) {
+    db.prepare(`DELETE FROM sessions WHERE token=?`).run(existing.token);
+    db.prepare(`UPDATE field_devices SET token=?, name=?, name_key=?, last_seen=? WHERE id=?`)
+      .run(token, name, key, now(), existing.id);
+  } else {
+    db.prepare(`INSERT INTO field_devices (account_id, token, name, name_key, created_at, last_seen)
+                VALUES (?,?,?,?,?,?)`).run(acct.id, token, name, key, now(), now());
+  }
+
+  // Over the limit is the office's problem to solve, not this phone's. The
+  // crew is on a job site; refusing them here is how a company stops using the
+  // app altogether.
+  const seats = seatState(db.prepare(`SELECT * FROM accounts WHERE id=?`).get(acct.id));
+  if (seats.over > 0) {
+    console.log(`Account ${acct.id} is ${seats.over} over its ${seats.owned} seats (field sign-in: ${name})`);
+  }
+  res.json({ token, company: acct.company, name, seatsOver: seats.over });
+});
+
+// Everything a phone needs to choose where a photo goes. Deliberately no photo
+// payloads: a crew app should never pull the company's picture library down
+// over a job-site connection.
+app.get('/api/field/bootstrap', auth, fieldOnly, (req, res) => {
+  const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(req.account.id);
+  let state = {};
+  try { state = row ? JSON.parse(row.data) : {}; } catch (e) {}
+  const projects = (state.projects || [])
+    .filter(p => p && p.id && p.status !== 'cancelled')
+    .map(p => ({
+      id: p.id,
+      name: p.name || 'Untitled project',
+      client: p.client || '',
+      address: p.address || '',
+      siteId: p.siteId || '',
+      status: p.status || 'active',
+      phases: (p.phases || []).map(ph => ({
+        id: ph.id,
+        name: ph.name || 'Phase',
+        status: ph.status || '',
+        photos: (ph.photos || []).length,
+      })),
+    }));
+  // Current jobs first — that is what someone standing on a site wants.
+  const rank = { active: 0, planned: 1, complete: 2 };
+  projects.sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3) || a.name.localeCompare(b.name));
+
+  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
+  db.prepare(`UPDATE field_devices SET last_seen=? WHERE token=?`).run(now(), req.token);
+
+  res.json({
+    company: req.account.company,
+    name: (dev && dev.name) || '',
+    projects,
+    uploads: uploadsAllowed(req.account),
+  });
+});
+
+app.post('/api/field/photos', auth, fieldOnly, (req, res) => {
+  const allowed = uploadsAllowed(req.account);
+  if (!allowed.ok) return res.status(402).json({ error: allowed.reason, billing: true });
+
+  const b = req.body || {};
+  const projectId = String(b.projectId || '');
+  const phaseId = String(b.phaseId || '');
+  if (!projectId) return res.status(400).json({ error: 'No project chosen' });
+
+  const photos = Array.isArray(b.photos) ? b.photos : [];
+  const clean = photos.slice(0, 40).map(p => {
+    const rec = {
+      src:   String(p.src || ''),
+      name:  String(p.name || 'field-photo.jpg').slice(0, 120),
+      date:  String(p.date || '').slice(0, 40),
+      size:  String(p.size || '').slice(0, 20),
+      bytes: Number(p.bytes) || 0,
+      gps:   p.gps ? String(p.gps).slice(0, 60) : '',
+    };
+    // A clip is already in the blob store by the time this arrives; the record
+    // only carries the pointer and a poster frame small enough to travel.
+    if (p.kind === 'video') {
+      rec.kind = 'video';
+      rec.blobId = String(p.blobId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      rec.mime = cleanMime(p.mime, 'video/mp4') || 'video/mp4';
+      rec.duration = Number(p.duration) || 0;
+      rec.poster = String(p.poster || '').startsWith('data:image/') ? String(p.poster) : '';
+      rec.src = '';
+    }
+    return rec;
+  }).filter(p => p.kind === 'video'
+    ? !!p.blobId && !!db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, p.blobId)
+    : p.src.startsWith('data:image/'));
+  if (!clean.length) return res.status(400).json({ error: 'No usable photos or video in that upload' });
+
+  const dev = db.prepare(`SELECT id, name FROM field_devices WHERE token=?`).get(req.token);
+  const payload = JSON.stringify({
+    projectId, phaseId,
+    uploader: (dev && dev.name) || 'Field crew',
+    source: 'field',
+    photos: clean,
+  });
+  if (payload.length > INVITE_UPLOAD_LIMIT) {
+    return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
+  }
+
+  // Quota is the office account's, so a crew phone cannot push it over.
+  const q = quotaState(req.account.id);
+  if (q.full) {
+    return res.status(507).json({ error: 'The company storage is full — photos are saved on this phone until there is room.' });
+  }
+
+  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at) VALUES (?,?,?,?)`)
+    .run(req.account.id, fieldInviteId(req.account.id), payload, now());
+  if (dev) {
+    db.prepare(`UPDATE field_devices SET photos_sent = photos_sent + ?, last_seen = ? WHERE id = ?`)
+      .run(clean.length, now(), dev.id);
+  }
+  res.json({ ok: true, received: clean.length });
+});
+
+app.get('/field', (req, res) => res.sendFile(path.join(__dirname, 'public', 'field.html')));
+
+app.get('/api/admin/accounts', auth, fullOnly, adminOnly, (req, res) => {
+  const accounts = db.prepare(`SELECT id, company, name, email, role, created_at, last_seen, plan, trial_ends, card_json FROM accounts ORDER BY created_at DESC`).all();
+  res.json({ accounts: accounts.map(a => ({ ...a, hasCard: !!a.card_json, card_json: undefined, stats: accountStats(a.id) })) });
+});
+
+app.get('/api/admin/accounts/:id', auth, fullOnly, adminOnly, (req, res) => {
+  const acct = db.prepare(`SELECT id, company, name, email, role, created_at, last_seen, plan, trial_ends, card_json FROM accounts WHERE id=?`).get(req.params.id);
+  if (acct) { acct.card = acct.card_json ? JSON.parse(acct.card_json) : null; delete acct.card_json; }
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  const state = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(acct.id);
+  const snapshots = db.prepare(`SELECT id, reason, created_at, LENGTH(data) AS bytes FROM snapshots WHERE account_id=? ORDER BY created_at DESC`).all(acct.id);
+  res.json({
+    account: acct, stats: accountStats(acct.id),
+    state: state ? JSON.parse(state.data) : null, updatedAt: state ? state.updated_at : null,
+    snapshots,
+  });
+});
+
+// Admin correction: overwrite an account's state (previous state is snapshotted first)
+app.put('/api/admin/accounts/:id/state', auth, fullOnly, adminOnly, (req, res) => {
+  const acct = db.prepare(`SELECT id FROM accounts WHERE id=?`).get(req.params.id);
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  const prev = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(acct.id);
+  if (prev) takeSnapshot(acct.id, prev.data, 'before-admin-edit');
+  const data = JSON.stringify(req.body || {});
+  if (prev) db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(data, now(), acct.id);
+  else db.prepare(`INSERT INTO states (account_id, data, updated_at) VALUES (?,?,?)`).run(acct.id, data, now());
+  res.json({ ok: true, savedAt: now() });
+});
+
+app.get('/api/admin/accounts/:id/snapshots/:sid', auth, fullOnly, adminOnly, (req, res) => {
+  const snap = db.prepare(`SELECT * FROM snapshots WHERE id=? AND account_id=?`).get(req.params.sid, req.params.id);
+  if (!snap) return res.status(404).json({ error: 'Snapshot not found' });
+  res.json({ id: snap.id, reason: snap.reason, createdAt: snap.created_at, data: JSON.parse(snap.data) });
+});
+
+// Recovery: restore an account to a snapshot (current state snapshotted first)
+app.post('/api/admin/accounts/:id/restore/:sid', auth, fullOnly, adminOnly, (req, res) => {
+  const snap = db.prepare(`SELECT * FROM snapshots WHERE id=? AND account_id=?`).get(req.params.sid, req.params.id);
+  if (!snap) return res.status(404).json({ error: 'Snapshot not found' });
+  const prev = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(snap.account_id);
+  if (prev) takeSnapshot(snap.account_id, prev.data, 'before-restore');
+  if (prev) db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(snap.data, now(), snap.account_id);
+  else db.prepare(`INSERT INTO states (account_id, data, updated_at) VALUES (?,?,?)`).run(snap.account_id, snap.data, now());
+  res.json({ ok: true, restoredFrom: snap.created_at });
+});
+
+// Support: set a temporary password for a customer who's locked out
+app.post('/api/admin/accounts/:id/reset-password', auth, fullOnly, adminOnly, (req, res) => {
+  const acct = db.prepare(`SELECT id FROM accounts WHERE id=?`).get(req.params.id);
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  const temp = crypto.randomBytes(6).toString('base64url');
+  db.prepare(`UPDATE accounts SET pass_hash=? WHERE id=?`).run(bcrypt.hashSync(temp, 10), acct.id);
+  db.prepare(`DELETE FROM sessions WHERE account_id=?`).run(acct.id); // sign out everywhere
+  res.json({ ok: true, tempPassword: temp });
+});
+
+// Full account backup download
+app.get('/api/admin/accounts/:id/export', auth, fullOnly, adminOnly, (req, res) => {
+  const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.params.id);
+  if (!acct) return res.status(404).json({ error: 'Account not found' });
+  const state = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(acct.id);
+  res.setHeader('Content-Disposition', `attachment; filename="buildlog-${acct.email}-${new Date().toISOString().split('T')[0]}.json"`);
+  res.json({ exportedAt: now(), app: 'BuildLog', account: publicUser(acct), ...(state ? JSON.parse(state.data) : {}) });
+});
+
+app.delete('/api/admin/accounts/:id', auth, fullOnly, adminOnly, async (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.account.id) return res.status(400).json({ error: "You can't delete your own admin account" });
+  db.prepare(`DELETE FROM sessions WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM snapshots WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM states WHERE account_id=?`).run(id);
+  await blobStore.delAccount(id);
+  db.prepare(`DELETE FROM blobs WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM field_devices WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM invite_uploads WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM invites WHERE account_id=?`).run(id);
+  db.prepare(`DELETE FROM accounts WHERE id=?`).run(id);
+  res.json({ ok: true });
+});
+
+// Once a day, tell owners whose headcount has moved what their next invoice
+// will be. Nothing is charged here — the charge follows the people — but a
+// bill that changes on its own should never be the first anyone hears of it.
+const SEAT_NOTICE_MS = 24 * 60 * 60 * 1000;
+async function sweepSeatNotices() {
+  let rows = [];
+  try { rows = db.prepare(`SELECT * FROM accounts WHERE people_added_since IS NOT NULL`).all(); }
+  catch (e) { return; }
+  for (const a of rows) {
+    try {
+      const now = seatsUsed(a.id);
+      const was = a.billed_people == null ? now : a.billed_people;
+      if (now <= was) continue;
+      // One note per change, not one a day until the invoice.
+      if (a.people_notified_at && Date.parse(a.people_notified_at) >= Date.parse(a.people_added_since)) continue;
+      await sendSeatChangeEmail(a, now - was, priceFor(was).total, priceFor(now).total);
+      db.prepare(`UPDATE accounts SET people_notified_at=? WHERE id=?`)
+        .run(new Date().toISOString(), a.id);
+    } catch (e) { /* next account */ }
+  }
+}
+const _seatSweep = setInterval(() => { sweepSeatNotices().catch(() => {}); }, SEAT_NOTICE_MS);
+if (_seatSweep.unref) _seatSweep.unref();
+
+app.listen(PORT, () => {
+  console.log(`BuildLog server running → http://localhost:${PORT}`);
+  console.log(`Admin dashboard        → http://localhost:${PORT}/admin`);
+  console.log('Pricing                → ' +
+              TIERS.map((t, i) => {
+                const r = tierRange(i);
+                return `${t.name} $${t.fee}+$${t.rate} ` +
+                       `(${r.from}${r.to === Infinity ? '+' : '–' + r.to})`;
+              }).join(', ') + ' — cheapest tier chosen for you, no cap, nobody blocked');
+  console.log(process.env.SMTP_URL
+    ? 'Invite email           → SMTP configured'
+    : 'Invite email           → not configured (set SMTP_URL to email invites; links still work)');
+  console.log(`Field crew app         → ${PUBLIC_URL}/field`);
+  if (r2) {
+    console.log(`Photo storage          → Cloudflare R2, bucket "${R2_CFG.bucket}"`);
+    // Proved rather than assumed: bad credentials should surface at boot, not
+    // on a customer's first upload.
+    r2.check().then(r => {
+      if (r.ok) console.log('R2 credentials         → verified');
+      else console.error(`R2 credentials         → FAILED (${r.status}). Photos will not save. ${r.body || ''}`);
+    }).catch(e => console.error('R2 credentials         → could not be checked:', e.message));
+  } else {
+    const missing = r2ConfigProblems();
+    console.log(`Photo storage          → local disk at ${path.join(DATA_DIR, 'blobs')}`);
+    console.log(`                         (set ${missing.join(', ')} to use Cloudflare R2)`);
+  }
+  if (stripeReady()) {
+    console.log(`Billing                → Stripe ${STRIPE_SECRET.startsWith('sk_live') ? 'LIVE' : 'test'} mode`);
+    console.log(`Stripe webhook         → ${PUBLIC_URL}/api/stripe/webhook`);
+  } else {
+    const missing = stripeConfigProblems();
+    console.log(`Billing                → not configured (missing ${missing.join(', ')})`);
+    console.log('                         plans can still be set; nothing is charged');
+  }
+});

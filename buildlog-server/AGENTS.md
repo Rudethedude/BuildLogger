@@ -1,0 +1,1 @@
+../buildlog-app/AGENTS.md

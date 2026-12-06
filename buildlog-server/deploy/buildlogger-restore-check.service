@@ -1,0 +1,25 @@
+# Weekly proof that the backups can actually be restored.
+[Unit]
+Description=BuildLogger restore verification
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=buildlogger
+Group=buildlogger
+WorkingDirectory=/opt/buildlogger
+EnvironmentFile=/etc/buildlogger/env
+# Boots a second server against the restored copy, so it needs a free port.
+Environment=RESTORE_CHECK_PORT=3899
+ExecStart=/usr/bin/node tools/restore-check.js --quiet
+TimeoutStartSec=600
+
+OnFailure=buildlogger-alert@%n.service
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/buildlogger
+SyslogIdentifier=buildlogger-restore-check

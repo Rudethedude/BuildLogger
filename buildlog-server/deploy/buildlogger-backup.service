@@ -1,0 +1,25 @@
+# Nightly database backup to R2. Paired with buildlogger-backup.timer.
+[Unit]
+Description=BuildLogger database backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=buildlogger
+Group=buildlogger
+WorkingDirectory=/opt/buildlogger
+EnvironmentFile=/etc/buildlogger/env
+ExecStart=/usr/bin/node tools/backup.js --quiet
+
+# If the backup fails, say so rather than failing silently into the journal.
+# This is the whole point: a backup job nobody hears from is indistinguishable
+# from one that has not run in four months.
+OnFailure=buildlogger-alert@%n.service
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/buildlogger
+SyslogIdentifier=buildlogger-backup

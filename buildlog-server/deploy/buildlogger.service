@@ -1,0 +1,51 @@
+# /etc/systemd/system/buildlogger.service
+#
+#   sudo cp deploy/buildlogger.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now buildlogger
+#
+[Unit]
+Description=BuildLogger
+Documentation=https://github.com/  (your repo)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=buildlogger
+Group=buildlogger
+WorkingDirectory=/opt/buildlogger
+EnvironmentFile=/etc/buildlogger/env
+ExecStart=/usr/bin/node server.js
+
+# Come back up on its own. A box that reboots at 3am for a kernel update
+# should be serving again before anyone notices, without anyone logging in.
+Restart=always
+RestartSec=3
+# ...but not in a tight loop forever: five failures in a minute means the
+# problem is not transient, and hammering it only fills the disk with logs.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# Photos arrive in bursts of large base64 payloads.
+LimitNOFILE=65535
+
+# Hardening. The service needs its data directory and nothing else on the box.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/buildlogger
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=buildlogger
+
+[Install]
+WantedBy=multi-user.target

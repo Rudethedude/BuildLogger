@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- BuildLogger "steel": the same dark background as the web app (CSS var "steel")
+         and the iOS app, and capacitor.config.ts backgroundColor. -->
+    <color name="appBackground">#1a1f2e</color>
+</resources>

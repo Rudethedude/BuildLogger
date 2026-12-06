@@ -1,0 +1,25 @@
+# The five-minute health sweep. See tools/watchdog.js for what it can and
+# cannot see — in particular, it cannot tell you the box is down, which is
+# why you also need an external uptime monitor.
+[Unit]
+Description=BuildLogger health watchdog
+After=buildlogger.service
+
+[Service]
+Type=oneshot
+User=buildlogger
+Group=buildlogger
+WorkingDirectory=/opt/buildlogger
+EnvironmentFile=/etc/buildlogger/env
+ExecStart=/usr/bin/node tools/watchdog.js --quiet
+
+# Deliberately NO OnFailure here. The watchdog exits non-zero when it finds a
+# problem, which is it working correctly — it has already sent the alert.
+# Wiring the alert handler to that would send a second copy of every alert.
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/buildlogger
+SyslogIdentifier=buildlogger-watchdog

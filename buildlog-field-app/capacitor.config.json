@@ -1,0 +1,17 @@
+{
+  "appId": "com.buildlog.field",
+  "appName": "BuildLogger Field",
+  "webDir": "www",
+  "backgroundColor": "#1a1f2e",
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1000,
+      "backgroundColor": "#1a1f2e",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#1a1f2e"
+    }
+  }
+}

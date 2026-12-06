@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BuildLog — Admin</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  :root { --steel:#1a1f2e; --concrete:#2d3347; --rebar:#e8500a; --amber:#f5a623; --chalk:#f0ece4; --fog:#8b8d96; --success:#4caf82; --danger:#e05050; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:var(--steel); color:var(--chalk); font-family:'DM Sans',sans-serif; min-height:100vh; }
+  .mono { font-family:'DM Mono',monospace; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:16px 28px; border-bottom:3px solid var(--rebar); background:var(--concrete); }
+  .logo { font-family:'Bebas Neue',cursive; font-size:1.7rem; letter-spacing:3px; }
+  .logo span { color:var(--rebar); }
+  .logo small { font-family:'DM Mono',monospace; font-size:0.6rem; letter-spacing:2px; color:var(--amber); margin-left:10px; vertical-align:middle; }
+  .wrap { max-width:1200px; margin:0 auto; padding:28px; }
+  .btn { background:var(--rebar); color:#fff; border:none; padding:10px 18px; font-family:'DM Mono',monospace; font-size:0.7rem; letter-spacing:1px; cursor:pointer; text-transform:uppercase; }
+  .btn:hover { background:#ff6b35; }
+  .btn.ghost { background:transparent; border:1px solid rgba(255,255,255,0.25); color:var(--chalk); }
+  .btn.ghost:hover { border-color:var(--rebar); }
+  .btn.danger { background:transparent; border:1px solid rgba(224,80,80,0.5); color:var(--danger); }
+  .btn.small { padding:6px 12px; font-size:0.62rem; }
+  .input { width:100%; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14); color:var(--chalk); padding:11px 13px; font-family:'DM Mono',monospace; font-size:0.8rem; outline:none; }
+  .input:focus { border-color:var(--rebar); }
+  .label { font-family:'DM Mono',monospace; font-size:0.62rem; letter-spacing:1.5px; text-transform:uppercase; color:var(--fog); display:block; margin:0 0 6px; }
+  .panel { background:var(--concrete); border:1px solid rgba(255,255,255,0.07); border-top:3px solid var(--rebar); padding:22px; margin-bottom:20px; }
+  .panel-title { font-family:'Bebas Neue',cursive; font-size:1.4rem; letter-spacing:2px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+  h1 { font-family:'Bebas Neue',cursive; font-size:2.4rem; letter-spacing:3px; margin-bottom:18px; }
+  table { width:100%; border-collapse:collapse; }
+  th { font-family:'DM Mono',monospace; font-size:0.6rem; letter-spacing:1.5px; text-transform:uppercase; color:var(--fog); text-align:left; padding:8px 10px; border-bottom:1px solid rgba(255,255,255,0.12); }
+  td { padding:11px 10px; border-bottom:1px solid rgba(255,255,255,0.05); font-size:0.85rem; }
+  tr.acct { cursor:pointer; }
+  tr.acct:hover { background:rgba(255,255,255,0.04); }
+  .pill { display:inline-block; font-family:'DM Mono',monospace; font-size:0.58rem; letter-spacing:1px; text-transform:uppercase; padding:3px 9px; }
+  .pill.admin { background:rgba(232,80,10,0.2); color:var(--rebar); }
+  .pill.customer { background:rgba(255,255,255,0.07); color:var(--fog); }
+  .stat-line { font-family:'DM Mono',monospace; font-size:0.66rem; color:var(--fog); }
+  textarea.json { width:100%; min-height:380px; background:#141826; border:1px solid rgba(255,255,255,0.12); color:#c8e6a0; padding:14px; font-family:'DM Mono',monospace; font-size:0.7rem; line-height:1.55; outline:none; resize:vertical; white-space:pre; }
+  textarea.json:focus { border-color:var(--rebar); }
+  .snap-row { display:flex; align-items:center; gap:12px; padding:9px 4px; border-bottom:1px solid rgba(255,255,255,0.05); font-family:'DM Mono',monospace; font-size:0.7rem; }
+  .snap-row .grow { flex:1; color:var(--fog); }
+  .msg { font-family:'DM Mono',monospace; font-size:0.7rem; padding:10px 14px; margin-bottom:14px; display:none; }
+  .msg.ok { display:block; background:rgba(76,175,130,0.12); border:1px solid rgba(76,175,130,0.4); color:var(--success); }
+  .msg.err { display:block; background:rgba(224,80,80,0.1); border:1px solid rgba(224,80,80,0.4); color:var(--danger); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:start; }
+  @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
+  #loginView { max-width:400px; margin:10vh auto; }
+  .hidden { display:none !important; }
+  .backlink { font-family:'DM Mono',monospace; font-size:0.68rem; color:var(--fog); cursor:pointer; margin-bottom:16px; display:inline-block; border:1px solid rgba(255,255,255,0.15); padding:6px 12px; }
+  .backlink:hover { color:var(--chalk); }
+
+  /* ── Accessibility: WCAG 2.2 AA · Apple HIG · Material 3 ───────────────── */
+  :focus-visible { outline: 3px solid #7cc4ff; outline-offset: 2px; border-radius: 3px; }
+  input, select, textarea, button { font-size: 16px; }   /* HIG: stops iOS zoom-on-focus */
+  input, select, textarea { border-color: rgba(255,255,255,0.36); }  /* 1.4.11: 3.31:1 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important; transition-duration: 0.001ms !important;
+      animation-delay: 0ms !important; scroll-behavior: auto !important;
+    }
+  }
+  @supports (height: 100dvh) { body { min-height: 100dvh; } }
+  @media (forced-colors: active) { :focus-visible { outline: 3px solid Highlight; } }
+</style>
+</head>
+<body>
+<div id="a11yStatus" role="status" aria-live="polite" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap"></div>
+
+<header>
+  <div class="logo">Build<span>Log</span><small>ADMIN</small></div>
+  <button class="btn ghost small hidden" id="logoutBtn" onclick="logout()">Sign Out</button>
+</header>
+
+<!-- LOGIN -->
+<div class="wrap" id="loginView">
+  <h1>Admin Sign In</h1>
+  <div class="panel">
+    <div class="msg err" id="loginErr"></div>
+    <label for="loginEmail" class="label">Email</label>
+    <input class="input" id="loginEmail" type="email" style="margin-bottom:14px">
+    <label for="loginPass" class="label">Password</label>
+    <input class="input" id="loginPass" type="password" style="margin-bottom:18px" onkeydown="if(event.key==='Enter')login()">
+    <button class="btn" style="width:100%" onclick="login()">Sign In</button>
+    <div class="stat-line" style="margin-top:14px">First boot? Credentials are in the server console and data/ADMIN_CREDENTIALS.txt</div>
+  </div>
+</div>
+
+<!-- ACCOUNTS LIST -->
+<div class="wrap hidden" id="listView">
+  <h1>Customer Accounts</h1>
+  <div class="msg ok" id="listMsg"></div>
+  <div class="panel">
+    <div class="panel-title">All Accounts <button class="btn ghost small" onclick="loadAccounts()">↻ Refresh</button></div>
+    <table>
+      <thead><tr><th>Company</th><th>Owner</th><th>Email</th><th>Role</th><th>Plan</th><th>Data</th><th>Last Active</th></tr></thead>
+      <tbody id="acctRows"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- ACCOUNT DETAIL -->
+<div class="wrap hidden" id="detailView">
+  <span class="backlink" onclick="showList()">‹ All Accounts</span>
+  <h1 id="dTitle">Account</h1>
+  <div class="msg ok" id="dMsgOk"></div>
+  <div class="msg err" id="dMsgErr"></div>
+
+  <div class="panel">
+    <div class="panel-title">Overview</div>
+    <div class="stat-line" id="dStats" style="line-height:2"></div>
+    <div class="stat-line" id="dBilling" style="margin-top:8px"></div>
+    <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center">
+      <select class="input" id="dPlanSelect" aria-label="Account plan" style="width:auto;padding:8px 10px" onchange="changePlan(this.value)">
+        <option value="solo">Solo $19/mo</option><option value="crew">Crew $49/mo</option><option value="company">Company $99/mo</option>
+      </select>
+      <button class="btn small" onclick="downloadBackup()">⇩ Download Backup</button>
+      <button class="btn ghost small" onclick="resetPassword()">Reset Password</button>
+      <button class="btn danger small" onclick="deleteAccount()">Delete Account</button>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-title">Live Data (edit to correct) <button class="btn small" onclick="saveState()">💾 Save Changes</button></div>
+      <div class="stat-line" style="margin-bottom:10px">Direct edit of the customer's data. A snapshot of the previous version is taken automatically before your save.</div>
+      <textarea class="json" id="dJson" spellcheck="false" aria-label="Account data (JSON)"></textarea>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Snapshots (recovery)</div>
+      <div class="stat-line" style="margin-bottom:10px">Automatic versions, newest first. Restore rolls the account back; the current state is snapshotted first, so restores are reversible.</div>
+      <div id="dSnaps"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let token = sessionStorage.getItem('bl_admin_token') || null;
+let currentId = null;
+
+const $ = id => document.getElementById(id);
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(opts.headers || {}) } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+function fmtDT(iso) { return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function flash(id, text) { const el = $(id); el.textContent = text; el.style.display = 'block'; setTimeout(() => el.style.display = 'none', 5000); }
+
+async function login() {
+  $('loginErr').style.display = 'none';
+  try {
+    const r = await api('/api/login', { method: 'POST', body: JSON.stringify({ email: $('loginEmail').value, password: $('loginPass').value }) });
+    if (r.user.role !== 'admin') throw new Error('That account is not an admin');
+    token = r.token;
+    sessionStorage.setItem('bl_admin_token', token);
+    showList();
+  } catch (e) { flash('loginErr', e.message); }
+}
+function logout() { token = null; sessionStorage.removeItem('bl_admin_token'); location.reload(); }
+
+function show(view) {
+  ['loginView', 'listView', 'detailView'].forEach(v => $(v).classList.toggle('hidden', v !== view));
+  $('logoutBtn').classList.toggle('hidden', view === 'loginView');
+}
+
+async function showList() { show('listView'); await loadAccounts(); }
+
+async function loadAccounts() {
+  try {
+    const r = await api('/api/admin/accounts');
+    $('acctRows').innerHTML = r.accounts.map(a => {
+      const s = a.stats || {};
+      const dataStr = s.hasData ? `${s.projects} proj · ${s.quotes} quotes · ${s.invoices} inv · ${(s.bytes/1024).toFixed(0)} KB` : 'no data yet';
+      const trialDays = a.trial_ends ? Math.ceil((Date.parse(a.trial_ends) - Date.now()) / 86400000) : null;
+      const planStr = (a.plan || 'crew') + (trialDays > 0 ? ` · trial ${trialDays}d` : a.hasCard ? ' · card ✓' : ' · no card');
+      return `<tr class="acct" onclick="openAccount(${a.id})">
+        <td>${esc(a.company)}</td><td>${esc(a.name)}</td><td class="mono" style="font-size:0.72rem">${esc(a.email)}</td>
+        <td><span class="pill ${a.role}">${a.role}</span></td>
+        <td class="stat-line">${esc(planStr)}</td>
+        <td class="stat-line">${dataStr}</td><td class="stat-line">${fmtDT(a.last_seen)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="stat-line">No accounts yet</td></tr>';
+  } catch (e) { if (String(e.message).match(/sign|Session|Admin/i)) show('loginView'); }
+}
+
+async function openAccount(id) {
+  currentId = id;
+  try {
+    const r = await api('/api/admin/accounts/' + id);
+    show('detailView');
+    $('dTitle').textContent = r.account.company;
+    const s = r.stats || {};
+    $('dStats').innerHTML =
+      `Owner: ${esc(r.account.name)} &lt;${esc(r.account.email)}&gt;<br>` +
+      `Created: ${fmtDT(r.account.created_at)} · Last active: ${fmtDT(r.account.last_seen)}<br>` +
+      (s.hasData ? `Data: ${s.projects} projects · ${s.quotes} quotes · ${s.leads} leads · ${s.invoices} invoices · ${s.timeEntries} time entries · ${(s.bytes/1024).toFixed(0)} KB · saved ${fmtDT(s.updatedAt)}` : 'No data synced yet');
+    const trialDays = r.account.trial_ends ? Math.ceil((Date.parse(r.account.trial_ends) - Date.now()) / 86400000) : null;
+    $('dBilling').innerHTML = `Plan: <b>${esc(r.account.plan || 'crew')}</b>` +
+      (trialDays > 0 ? ` · trial: ${trialDays} days left` : ' · trial ended') +
+      (r.account.card ? ` · ${esc(r.account.card.brand)} •••• ${esc(r.account.card.last4)} exp ${r.account.card.expMonth}/${String(r.account.card.expYear).slice(-2)}` : ' · no card on file');
+    $('dPlanSelect').value = r.account.plan || 'crew';
+    $('dJson').value = r.state ? JSON.stringify(r.state, null, 2) : '';
+    $('dSnaps').innerHTML = (r.snapshots || []).map(sn => `
+      <div class="snap-row">
+        <span>${fmtDT(sn.created_at)}</span>
+        <span class="grow">${esc(sn.reason)} · ${(sn.bytes/1024).toFixed(0)} KB</span>
+        <button class="btn ghost small" onclick="viewSnap(${sn.id})">View</button>
+        <button class="btn small" onclick="restoreSnap(${sn.id})">Restore</button>
+      </div>`).join('') || '<div class="stat-line">No snapshots yet — they appear as the customer saves data</div>';
+  } catch (e) { flash('listMsg', e.message); }
+}
+
+async function saveState() {
+  try {
+    const parsed = JSON.parse($('dJson').value || '{}');
+    await api('/api/admin/accounts/' + currentId + '/state', { method: 'PUT', body: JSON.stringify(parsed) });
+    flash('dMsgOk', 'Saved ✓ — previous version snapshotted');
+    openAccount(currentId);
+  } catch (e) { flash('dMsgErr', e.message.includes('JSON') ? 'Invalid JSON — fix the highlighted syntax and try again' : e.message); }
+}
+
+async function viewSnap(sid) {
+  try {
+    const r = await api(`/api/admin/accounts/${currentId}/snapshots/${sid}`);
+    $('dJson').value = JSON.stringify(r.data, null, 2);
+    flash('dMsgOk', `Viewing snapshot from ${fmtDT(r.createdAt)} — press Save Changes to make it live, or Restore for one click`);
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+async function restoreSnap(sid) {
+  if (!confirm('Restore the account to this snapshot? Current data is snapshotted first, so this is reversible.')) return;
+  try {
+    const r = await api(`/api/admin/accounts/${currentId}/restore/${sid}`, { method: 'POST' });
+    flash('dMsgOk', 'Restored from ' + fmtDT(r.restoredFrom) + ' ✓');
+    openAccount(currentId);
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+async function changePlan(plan) {
+  try {
+    await api(`/api/admin/accounts/${currentId}/plan`, { method: 'PUT', body: JSON.stringify({ plan }) });
+    flash('dMsgOk', 'Plan changed to ' + plan + ' ✓');
+    openAccount(currentId);
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+async function resetPassword() {
+  if (!confirm('Set a temporary password for this customer? They will be signed out everywhere.')) return;
+  try {
+    const r = await api(`/api/admin/accounts/${currentId}/reset-password`, { method: 'POST' });
+    prompt('Temporary password (read it to the customer, then they should change it):', r.tempPassword);
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+async function downloadBackup() {
+  try {
+    const res = await fetch(`/api/admin/accounts/${currentId}/export`, { headers: { Authorization: 'Bearer ' + token } });
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (res.headers.get('Content-Disposition') || '').match(/filename="(.+)"/)?.[1] || 'buildlog-backup.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+async function deleteAccount() {
+  if (!confirm('PERMANENTLY delete this account, its data, and all snapshots? Download a backup first.')) return;
+  if (!confirm('Really sure? This cannot be undone.')) return;
+  try {
+    await api('/api/admin/accounts/' + currentId, { method: 'DELETE' });
+    showList();
+    flash('listMsg', 'Account deleted');
+  } catch (e) { flash('dMsgErr', e.message); }
+}
+
+// boot
+if (token) showList(); else show('loginView');
+</script>
+</body>
+</html>

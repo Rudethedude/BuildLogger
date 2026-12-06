@@ -1,0 +1,14 @@
+[Unit]
+Description=Nightly BuildLogger database backup
+
+[Timer]
+# 03:12 rather than 03:00 — every cron job on every server in the world runs
+# on the hour, and R2, like every other API, is busiest then.
+OnCalendar=*-*-* 03:12:00
+# If the box was off at 03:12, run when it comes back rather than skipping
+# a day without telling anyone.
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,49 @@
+# Caddyfile — put this in front of BuildLogger.
+#
+#   sudo apt install caddy
+#   sudo cp deploy/Caddyfile /etc/caddy/Caddyfile   (edit the domain first)
+#   sudo systemctl reload caddy
+#
+# Caddy rather than nginx for one reason that matters here: it gets and RENEWS
+# TLS certificates by itself, with nothing to schedule and nothing to forget.
+# An expired certificate is one of the most common ways a small SaaS goes dark,
+# it always happens on a weekend, and every crew in the field sees a browser
+# security warning rather than your app. Removing that failure mode entirely is
+# worth more than any nginx tuning you would ever do.
+
+app.yourdomain.com {
+	encode zstd gzip
+
+	# Photos are uploaded as base64 inside JSON, so the bodies are large.
+	# Without this, a crew member emptying a phone gets a 413.
+	request_body {
+		max_size 120MB
+	}
+
+	reverse_proxy 127.0.0.1:3000 {
+		# A phone on bad site signal can take a while to finish a batch.
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/buildlogger.log {
+			roll_size 20MB
+			roll_keep 10
+		}
+	}
+}
+
+# The health endpoint is safe to expose — it returns only up/degraded/down to
+# anyone who is not on loopback and does not hold HEALTH_TOKEN. Point your
+# external uptime monitor at https://app.yourdomain.com/api/health

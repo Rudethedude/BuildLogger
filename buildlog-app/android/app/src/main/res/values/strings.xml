@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Build Logger</string>
+    <string name="title_activity_main">Build Logger</string>
+    <string name="package_name">com.buildlog.app</string>
+    <string name="custom_url_scheme">com.buildlog.app</string>
+</resources>

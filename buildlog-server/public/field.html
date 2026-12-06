@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1a1f2e">
+<title>BuildLogger Field</title>
+<link rel="manifest" href="/field-manifest.json">
+<style>
+/* ===========================================================================
+   BuildLogger Field — the crew app.
+   Built for a phone held in one hand, outdoors, sometimes with a glove on.
+   Every row is at least 56px, nothing important is grey-on-grey, and the whole
+   thing keeps working with no signal: photos queue on the phone and go up when
+   coverage comes back.
+   =========================================================================== */
+:root {
+  --font-display: 'Outfit', 'Segoe UI', system-ui, sans-serif;
+  --font-ui: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+
+  --steel: #1a1f2e;
+  --concrete: #2d3347;
+  --rebar: #e8500a;
+  --chalk: #f0ece4;
+  --muted: #b1b5be;
+  --rebar-text: #ff8447;
+  --amber: #ffbb4d;
+  --success: #6fd3a4;
+  --danger: #ff8a80;
+  --on-rebar: #0d0f14;
+  --line: rgba(255,255,255,0.36);
+  --sink-1: rgba(0,0,0,0.18);
+  --sink-2: rgba(0,0,0,0.28);
+  --lift-1: rgba(255,255,255,0.045);
+  --row-hover: rgba(255,255,255,0.06);
+  --focus: #7cc4ff;
+  --r: 10px;
+}
+/* The same measured light palette as the main app, so a crew phone in daylight
+   reads the way the office app does. */
+@media (prefers-color-scheme: light) {
+  :root {
+    --steel: #f3f1ec;
+    --concrete: #ffffff;
+    --chalk: #232838;
+    --muted: #4e5260;
+    --rebar-text: #9c3300;
+    --amber: #805400;
+    --success: #196b47;
+    --danger: #a3160b;
+    --line: #8d8779;
+    --sink-1: #eae7df;
+    --sink-2: #e2ded5;
+    --lift-1: #ffffff;
+    --row-hover: rgba(35,40,56,0.075);
+    --focus: #0a4fbd;
+  }
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; }
+body {
+  background: var(--steel); color: var(--chalk);
+  font-family: var(--font-ui); font-size: 16px; line-height: 1.5;
+  overscroll-behavior-y: contain;
+  -webkit-text-size-adjust: 100%;
+}
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* ── Chrome ───────────────────────────────────────────────────────────── */
+.top {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--steel); border-bottom: 1px solid var(--line);
+  padding: env(safe-area-inset-top) 0 0;
+}
+.top-in {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 56px; padding: 6px 12px;
+}
+.back {
+  flex: 0 0 auto; width: 44px; height: 44px; border: none; background: transparent;
+  color: var(--chalk); font-size: 1.5rem; line-height: 1; cursor: pointer;
+  border-radius: var(--r); display: none; align-items: center; justify-content: center;
+}
+.back:active { background: var(--row-hover); }
+.top.has-back .back { display: flex; }
+.top-text { flex: 1 1 auto; min-width: 0; }
+.top-title {
+  font-family: var(--font-display); font-size: 1.12rem; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.top-sub {
+  font-size: 0.8rem; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.logo { font-family: var(--font-display); font-size: 1.25rem; letter-spacing: 0.5px; }
+.logo span { color: var(--rebar-text); }
+
+.wrap { padding: 14px 12px calc(96px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
+.screen { display: none; }
+.screen.on { display: block; }
+
+/* ── Status strip: the thing a crew actually needs to trust ────────────── */
+.strip {
+  position: fixed; left: 0; right: 0; z-index: 25;
+  bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--concrete); border-top: 1px solid var(--line);
+  display: none; align-items: center; gap: 10px;
+  font-size: 0.9rem;
+}
+.strip.on { display: flex; }
+.strip-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; background: var(--amber); }
+.strip.sending .strip-dot { background: var(--rebar-text); }
+.strip.done .strip-dot { background: var(--success); }
+.strip.offline .strip-dot { background: var(--muted); }
+.strip-text { flex: 1 1 auto; min-width: 0; }
+.strip-btn {
+  flex: 0 0 auto; min-height: 40px; padding: 8px 14px; border-radius: var(--r);
+  border: 1px solid var(--line); background: transparent; color: var(--chalk);
+  font-family: var(--font-ui); font-size: 0.88rem; font-weight: 600; cursor: pointer;
+}
+
+/* ── Cards and rows ───────────────────────────────────────────────────── */
+.card {
+  background: var(--concrete); border: 1px solid var(--line);
+  border-radius: var(--r); padding: 16px; margin-bottom: 12px;
+}
+.row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  min-height: 64px; padding: 12px 14px; text-align: left;
+  background: var(--concrete); color: var(--chalk);
+  border: 1px solid var(--line); border-radius: var(--r);
+  margin-bottom: 10px; cursor: pointer; font-family: var(--font-ui); font-size: 1rem;
+}
+.row:active { background: var(--row-hover); }
+.row-main { flex: 1 1 auto; min-width: 0; }
+.row-name {
+  display: block; font-weight: 600; font-size: 1.02rem; line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.row-meta { display: flex; align-items: center; gap: 7px; min-width: 0; margin-top: 3px; }
+.row-sub {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 0.85rem; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.row-go { flex: 0 0 auto; color: var(--muted); font-size: 1.3rem; }
+.row-count {
+  flex: 0 0 auto; font-size: 0.82rem; color: var(--muted);
+  background: var(--sink-1); border-radius: 999px; padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill {
+  flex: 0 0 auto;
+  display: inline-block; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.8px;
+  text-transform: uppercase; padding: 3px 8px; border-radius: 999px;
+  background: var(--sink-2); border: 1px solid var(--line); color: var(--muted);
+  vertical-align: middle;
+}
+.pill.active   { color: var(--rebar-text); border-color: var(--rebar-text); }
+.pill.complete { color: var(--success); border-color: var(--success); }
+
+/* ── Forms ────────────────────────────────────────────────────────────── */
+label.f { display: block; margin-bottom: 16px; }
+.f-label {
+  display: block; font-size: 0.78rem; letter-spacing: 1px; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 6px; font-weight: 600;
+}
+input.f-in {
+  width: 100%; min-height: 52px; padding: 13px 14px;
+  font-size: 1.05rem; font-family: var(--font-ui);
+  background: var(--sink-1); color: var(--chalk);
+  border: 1px solid var(--line); border-radius: var(--r); outline: none;
+}
+input.f-in:focus { border-color: var(--rebar-text); }
+input#code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 1.6rem; letter-spacing: 8px; text-align: center; text-transform: uppercase;
+}
+.btn {
+  width: 100%; min-height: 56px; padding: 15px 20px;
+  background: var(--rebar); color: var(--on-rebar); border: none; border-radius: var(--r);
+  font-family: var(--font-ui); font-size: 1.05rem; font-weight: 700; letter-spacing: 0.4px;
+  cursor: pointer;
+}
+.btn:disabled { opacity: 0.55; cursor: default; }
+.btn.ghost {
+  background: transparent; color: var(--chalk); border: 1px solid var(--line);
+}
+.btn-row { display: flex; gap: 10px; }
+.btn-row .btn { flex: 1 1 0; }
+
+.msg { padding: 12px 14px; border-radius: var(--r); font-size: 0.92rem; margin-bottom: 14px; }
+.msg.err { background: var(--sink-2); border: 1px solid var(--danger); color: var(--danger); }
+.msg.ok  { background: var(--sink-2); border: 1px solid var(--success); color: var(--success); }
+.msg.note{ background: var(--sink-1); border: 1px solid var(--line); color: var(--muted); }
+
+.hint { font-size: 0.86rem; color: var(--muted); margin-top: 10px; line-height: 1.6; }
+/* Inline, but padded out to a real target — this gets tapped with a glove on,
+   by someone who is already frustrated because they cannot get in. */
+.help-link {
+  color: var(--rebar-text); font-weight: 600;
+  /* A full 44px target. This is tapped with a glove on, by someone who cannot
+     get in and is already annoyed — the worst possible moment to miss. */
+  display: inline-flex; align-items: center;
+  min-height: 44px; padding: 0 4px;
+}
+
+/* ── Job header ───────────────────────────────────────────────────────── */
+.job-addr {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 56px; margin-top: 10px; padding: 12px 14px; text-align: left;
+  background: var(--sink-1); border: 1px solid var(--line); border-radius: var(--r);
+  color: var(--chalk); font-family: var(--font-ui); font-size: 0.95rem; cursor: pointer;
+}
+.job-addr { text-decoration: none; }
+.job-addr:active { background: var(--row-hover); }
+.job-addr-text { text-decoration: underline; text-underline-offset: 3px; }
+.job-addr-pin { flex: 0 0 auto; color: var(--rebar-text); font-size: 0.8rem; }
+.job-addr-text { flex: 1 1 auto; min-width: 0; }
+
+/* ── Photo tray ───────────────────────────────────────────────────────── */
+.tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 14px; }
+.tray-cell { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: var(--sink-2); }
+.tray-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tray-x {
+  position: absolute; top: 4px; right: 4px; width: 32px; height: 32px;
+  border-radius: 50%; border: none; background: rgba(0,0,0,0.72); color: #fff;
+  font-size: 1.05rem; line-height: 1; cursor: pointer;
+}
+.tray-tag {
+  position: absolute; top: 4px; left: 4px; padding: 2px 6px; border-radius: 6px;
+  background: rgba(0,0,0,0.72); color: #fff; font-size: 0.62rem;
+  max-width: calc(100% - 44px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.empty { text-align: center; color: var(--muted); padding: 40px 16px; font-size: 0.95rem; }
+.spin {
+  display: inline-block; width: 18px; height: 18px; vertical-align: -3px;
+  border: 2px solid var(--line); border-top-color: var(--rebar-text);
+  border-radius: 50%; animation: sp 0.7s linear infinite;
+}
+@keyframes sp { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+.sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+</style>
+</head>
+<body>
+
+<header class="top" id="top">
+  <div class="top-in">
+    <button class="back" id="back" type="button" aria-label="Go back">&#8249;</button>
+    <div class="top-text">
+      <div class="top-title" id="topTitle">Build<span style="color:var(--rebar-text)">Logger</span> Field</div>
+      <div class="top-sub" id="topSub">Job site photos</div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ══ Sign in ══ -->
+  <section class="screen on" id="scLogin" aria-labelledby="loginH">
+    <h1 id="loginH" class="sr">Sign in</h1>
+    <div class="card">
+      <div class="msg err" id="loginErr" style="display:none" role="alert"></div>
+      <label class="f">
+        <span class="f-label" id="lblEmail">Company email</span>
+        <input class="f-in" id="email" type="email" inputmode="email" autocomplete="email"
+               autocapitalize="off" autocorrect="off" aria-labelledby="lblEmail"
+               placeholder="office@yourcompany.com">
+      </label>
+      <label class="f">
+        <span class="f-label" id="lblCode">Access code</span>
+        <input class="f-in" id="code" type="text" inputmode="text" autocomplete="off"
+               autocapitalize="characters" autocorrect="off" spellcheck="false"
+               maxlength="6" aria-labelledby="lblCode" placeholder="ABC123">
+      </label>
+      <label class="f">
+        <span class="f-label" id="lblName">Your name</span>
+        <input class="f-in" id="name" type="text" autocomplete="name"
+               aria-labelledby="lblName" placeholder="Dave Kowalski" maxlength="60">
+      </label>
+      <button class="btn" id="loginBtn" type="button">Sign in</button>
+      <p class="hint">Your office gives you the access code. Photos you send are
+        credited to the name you enter here.</p>
+      <p class="hint" style="margin-top:14px">
+        Stuck? <a class="help-link" id="helpLink" href="/help#signin-field" target="_blank" rel="noopener">Read the help page</a>
+      </p>
+    </div>
+  </section>
+
+  <!-- ══ Jobs ══ -->
+  <section class="screen" id="scJobs" aria-labelledby="jobsH">
+    <h1 id="jobsH" class="sr">Jobs</h1>
+    <div class="msg note" id="jobsNote" style="display:none"></div>
+    <div id="jobsList"></div>
+    <button class="btn ghost" id="signOut" type="button"
+            style="margin-top:28px;min-height:48px;font-size:0.95rem;font-weight:600;opacity:0.9">Sign out</button>
+  </section>
+
+  <!-- ══ One job ══ -->
+  <section class="screen" id="scJob" aria-labelledby="jobH">
+    <h1 id="jobH" class="sr">Job</h1>
+    <div class="card" id="jobHead"></div>
+    <div class="f-label" style="margin:18px 0 8px">Phases</div>
+    <div id="phaseList"></div>
+  </section>
+
+  <!-- ══ One phase: take and send photos ══ -->
+  <section class="screen" id="scPhase" aria-labelledby="phaseH">
+    <h1 id="phaseH" class="sr">Add photos</h1>
+    <div class="msg err" id="phaseErr" style="display:none" role="alert"></div>
+    <div class="msg ok" id="phaseOk" style="display:none" role="status"></div>
+    <div class="card">
+      <div class="f-label">Adding to</div>
+      <div style="font-family:var(--font-display);font-size:1.15rem;font-weight:600" id="phCtxJob"></div>
+      <div style="color:var(--rebar-text);margin-top:2px" id="phCtxPhase"></div>
+      <div class="hint" id="phCtxStamp"></div>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn" id="btnCamera" type="button">Take photo</button>
+      <button class="btn ghost" id="btnPick" type="button">From gallery</button>
+    </div>
+    <input type="file" id="fileCam" accept="image/*,video/*" capture="environment" multiple class="sr">
+    <input type="file" id="filePick" accept="image/*,video/*" multiple class="sr">
+
+    <div class="tray" id="tray"></div>
+
+    <button class="btn" id="btnSend" type="button" style="margin-top:16px;display:none"></button>
+    <p class="hint" id="sendHint" style="display:none">
+      Photos are saved on this phone first, so you can keep shooting with no signal.
+      They go up on their own once you have coverage.</p>
+  </section>
+
+</div>
+
+<div class="strip" id="strip" role="status" aria-live="polite">
+  <span class="strip-dot" aria-hidden="true"></span>
+  <span class="strip-text" id="stripText"></span>
+  <button class="strip-btn" id="stripBtn" type="button" style="display:none">Send now</button>
+</div>
+
+<script>
+'use strict';
+/* ===========================================================================
+   The server this app talks to. In the packaged iOS/Android build this is set
+   in www/index.html before the page loads; on the web copy served at /field it
+   is the same origin, so it stays empty.
+   =========================================================================== */
+var API = (typeof window.BUILDLOG_API === 'string' && window.BUILDLOG_API) || '';
+
+// In the packaged phone app a bare "/help" resolves inside the app bundle,
+// where there is no help page — it has to point back at the server. On the
+// copy the server itself serves, API is empty and the href is already right.
+(function () {
+  if (!API) return;
+  var link = document.getElementById('helpLink');
+  if (link) link.href = API.replace(/\/+$/, '') + '/help#signin-field';
+})();
+
+var el = function (id) { return document.getElementById(id); };
+var esc = function (s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+};
+function fmtSize(b) {
+  if (!b) return '';
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+  return (b / 1048576).toFixed(1) + ' MB';
+}
+
+/* ── Session, kept on the phone ─────────────────────────────────────────── */
+var S = { token: '', name: '', company: '', projects: [], job: null, phase: null };
+try {
+  S.token = localStorage.getItem('blf_token') || '';
+  S.name = localStorage.getItem('blf_name') || '';
+  S.company = localStorage.getItem('blf_company') || '';
+} catch (e) {}
+
+function saveSession() {
+  try {
+    localStorage.setItem('blf_token', S.token);
+    localStorage.setItem('blf_name', S.name);
+    localStorage.setItem('blf_company', S.company);
+  } catch (e) {}
+}
+function clearSession() {
+  S.token = ''; S.name = ''; S.company = ''; S.projects = [];
+  try { ['blf_token', 'blf_name', 'blf_company'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+}
+
+async function api(path, opts) {
+  opts = opts || {};
+  var headers = opts.headers || {};
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  if (S.token) headers.Authorization = 'Bearer ' + S.token;
+  var res = await fetch(API + path, { method: opts.method || 'GET', headers: headers, body: opts.body });
+  var data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    var err = new Error((data && data.error) || ('Request failed (' + res.status + ')'));
+    err.status = res.status; err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+/* ── Outbox: the reason this works with no signal ───────────────────────
+   Every photo is written to IndexedDB the moment it is taken, with the job and
+   phase it belongs to. Nothing is held only in memory, so closing the app or
+   losing signal mid-send costs nothing.                                      */
+var DB = null;
+function db() {
+  if (DB) return Promise.resolve(DB);
+  return new Promise(function (resolve, reject) {
+    var rq = indexedDB.open('buildlogger-field', 1);
+    rq.onupgradeneeded = function () {
+      var d = rq.result;
+      if (!d.objectStoreNames.contains('outbox')) {
+        d.createObjectStore('outbox', { keyPath: 'id', autoIncrement: true });
+      }
+    };
+    rq.onsuccess = function () { DB = rq.result; resolve(DB); };
+    rq.onerror = function () { reject(rq.error); };
+  });
+}
+function tx(mode, fn) {
+  return db().then(function (d) {
+    return new Promise(function (resolve, reject) {
+      var t = d.transaction('outbox', mode);
+      var store = t.objectStore('outbox');
+      var out = fn(store);
+      t.oncomplete = function () { resolve(out && out.result !== undefined ? out.result : out); };
+      t.onerror = function () { reject(t.error); };
+    });
+  });
+}
+var outAdd  = function (rec) { return tx('readwrite', function (s) { return s.add(rec); }); };
+var outAll  = function ()    { return tx('readonly',  function (s) { return s.getAll(); }); };
+var outDrop = function (id)  { return tx('readwrite', function (s) { return s.delete(id); }); };
+
+/* ── Where the phone is, for the stamp ──────────────────────────────────
+   Asked for once and reused for a few minutes. A fix can take a while on site,
+   so a photo never waits on it: if there is no fix yet the photo still sends,
+   just without coordinates.                                                  */
+var fix = { coords: null, at: 0 };
+function locate() {
+  if (!navigator.geolocation) return Promise.resolve(null);
+  if (fix.coords && Date.now() - fix.at < 180000) return Promise.resolve(fix.coords);
+  return new Promise(function (resolve) {
+    var done = false;
+    var finish = function (v) { if (!done) { done = true; resolve(v); } };
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        fix.coords = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
+        fix.at = Date.now();
+        finish(fix.coords);
+      },
+      function () { finish(null); },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 120000 }
+    );
+    setTimeout(function () { finish(null); }, 8500);
+  });
+}
+function gpsText(c) {
+  if (!c) return '';
+  return c.lat.toFixed(5) + ', ' + c.lon.toFixed(5);
+}
+
+/* ── Turning a camera file into something worth sending ─────────────────
+   Phone cameras produce 4–12MB files. Sent as they are, a day's work would eat
+   a plan's storage and take all afternoon over a site connection. Each photo is
+   scaled to fit 1600px and stamped with when and where it was taken, which is
+   the part that matters in a dispute months later.                           */
+var VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+var VIDEO_TRAY_FALLBACK =
+  "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='120' viewBox='0 0 160 120'%3E%3Crect width='160' height='120' fill='%23232838'/%3E%3Cpath d='M60 42l44 18-44 18z' fill='%23e8500a'/%3E%3C/svg%3E";
+function isVideoFile(f) { return !!f && /^video\//i.test(f.type || ''); }
+
+function fmtClock(sec) {
+  if (!sec || !isFinite(sec)) return '';
+  var s = Math.round(sec), m = Math.floor(s / 60);
+  return m + ':' + String(s % 60).padStart(2, '0');
+}
+
+/* A clip is kept exactly as the phone recorded it — re-encoding video in a
+   browser is not something a site phone should be asked to do, and the whole
+   point of the file is that it is the unaltered record. What is produced here
+   is a poster frame, so the tray and the office both have a thumbnail without
+   anyone having to download the clip to see what it is. */
+function prepareVideo(file, ctx) {
+  return new Promise(function (resolve) {
+    var url = URL.createObjectURL(file);
+    var v = document.createElement('video');
+    var settled = false;
+    function done(out) {
+      if (settled) return;
+      settled = true;
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      resolve(out);
+    }
+    var when = new Date(file.lastModified || Date.now());
+    var base = {
+      file: file,
+      kind: 'video',
+      mime: file.type || 'video/mp4',
+      name: (file.name || 'field-video.mp4').slice(0, 120),
+      date: when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+      bytes: file.size,
+      gps: ctx.gps || '',
+      poster: '',
+      duration: 0,
+    };
+    // A codec this phone cannot decode must still be sendable.
+    var bail = setTimeout(function () { done(base); }, 8000);
+    v.preload = 'metadata';
+    v.muted = true;
+    v.playsInline = true;
+    v.onloadedmetadata = function () {
+      base.duration = isFinite(v.duration) ? v.duration : 0;
+      var grab = function () {
+        try {
+          var scale = Math.min(1, 640 / Math.max(v.videoWidth || 1, v.videoHeight || 1));
+          var c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round((v.videoWidth || 320) * scale));
+          c.height = Math.max(1, Math.round((v.videoHeight || 240) * scale));
+          var g = c.getContext('2d');
+          g.drawImage(v, 0, 0, c.width, c.height);
+          drawFieldPlayBadge(g, c.width, c.height, fmtClock(base.duration));
+          base.poster = c.toDataURL('image/jpeg', 0.72);
+        } catch (e) {}
+        clearTimeout(bail);
+        done(base);
+      };
+      v.onseeked = grab;
+      try { v.currentTime = Math.min(base.duration > 0 ? base.duration / 2 : 0, 1.0); }
+      catch (e) { grab(); }
+    };
+    v.onerror = function () { clearTimeout(bail); done(base); };
+    v.src = url;
+  });
+}
+
+function drawFieldPlayBadge(g, w, h, label) {
+  var r = Math.max(14, Math.min(w, h) * 0.13), cx = w / 2, cy = h / 2;
+  g.save();
+  g.globalAlpha = 0.82; g.fillStyle = '#000';
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+  g.globalAlpha = 1; g.fillStyle = '#fff';
+  var t = r * 0.52;
+  g.beginPath();
+  g.moveTo(cx - t * 0.55, cy - t); g.lineTo(cx - t * 0.55, cy + t); g.lineTo(cx + t * 0.95, cy);
+  g.closePath(); g.fill();
+  if (label) {
+    var pad = Math.max(4, w * 0.015), fs = Math.max(10, Math.round(h * 0.075));
+    g.font = '600 ' + fs + 'px system-ui, -apple-system, sans-serif';
+    var bw = g.measureText(label).width + pad * 2, bh = fs + pad;
+    g.globalAlpha = 0.72; g.fillStyle = '#000';
+    g.fillRect(w - bw - pad, h - bh - pad, bw, bh);
+    g.globalAlpha = 1; g.fillStyle = '#fff';
+    g.textBaseline = 'middle';
+    g.fillText(label, w - bw - pad + pad, h - bh - pad + bh / 2);
+  }
+  g.restore();
+}
+
+function prepare(file, ctx) {
+  if (isVideoFile(file)) return prepareVideo(file, ctx);
+  return new Promise(function (resolve) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    var bail = setTimeout(function () { URL.revokeObjectURL(url); resolve(null); }, 15000);
+    img.onload = function () {
+      clearTimeout(bail);
+      try {
+        var MAX = 1600;
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var scale = Math.min(1, MAX / Math.max(w, h));
+        w = Math.round(w * scale); h = Math.round(h * scale);
+
+        var cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        var g = cv.getContext('2d');
+        g.drawImage(img, 0, 0, w, h);
+
+        // Stamp: two lines across the bottom on a dark band, sized to the image
+        // so it stays readable whether this is viewed on a phone or printed.
+        var lines = [];
+        var when = new Date(file.lastModified || Date.now());
+        lines.push(when.toLocaleString(undefined, {
+          year: 'numeric', month: 'short', day: 'numeric',
+          hour: 'numeric', minute: '2-digit',
+        }));
+        var l2 = [];
+        if (ctx.job) l2.push(ctx.job);
+        if (ctx.phase) l2.push(ctx.phase);
+        if (ctx.gps) l2.push(ctx.gps);
+        if (l2.length) lines.push(l2.join('  ·  '));
+
+        var fs = Math.max(13, Math.round(w * 0.026));
+        var pad = Math.round(fs * 0.6);
+        var bandH = pad * 2 + fs * lines.length + Math.round(fs * 0.3) * (lines.length - 1);
+        g.fillStyle = 'rgba(0,0,0,0.62)';
+        g.fillRect(0, h - bandH, w, bandH);
+        g.fillStyle = '#ffffff';
+        g.font = '600 ' + fs + 'px ' + "'Inter', 'Segoe UI', system-ui, sans-serif";
+        g.textBaseline = 'top';
+        var y = h - bandH + pad;
+        lines.forEach(function (ln, i) {
+          if (i === 1) g.fillStyle = 'rgba(255,255,255,0.88)';
+          g.fillText(ln, pad, y);
+          y += fs + Math.round(fs * 0.3);
+        });
+
+        var src = cv.toDataURL('image/jpeg', 0.82);
+        URL.revokeObjectURL(url);
+        resolve({
+          src: src,
+          name: (file.name || 'field-photo.jpg').slice(0, 120),
+          date: when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+          bytes: Math.round((src.length - 22) * 0.75),
+          gps: ctx.gps || '',
+        });
+      } catch (e) {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = function () { clearTimeout(bail); URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
+/* ── Sending ────────────────────────────────────────────────────────────── */
+var sending = false;
+// Set the moment the last queued photo lands, so the crew gets a confirmation
+// instead of the strip simply vanishing. Cleared once it has been shown.
+/* The content hash is the blob's id, which is what makes sending the same clip
+   twice free: the server recognises it and stores nothing. */
+async function blobIdOf(file) {
+  var buf = await file.arrayBuffer();
+  var digest = await crypto.subtle.digest('SHA-256', buf);
+  var hex = Array.prototype.map.call(new Uint8Array(digest), function (b) {
+    return b.toString(16).padStart(2, '0');
+  }).join('');
+  return hex.slice(0, 32);
+}
+
+async function sendClip(file, mime) {
+  var id = await blobIdOf(file);
+  // API, not a bare '/api': in the installed crew app a relative address
+  // points inside the app, and the clip would never reach the server.
+  var res = await fetch(API + '/api/blob/' + encodeURIComponent(id) + '/raw', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Blob-Mime': mime || file.type || 'video/mp4',
+      'Authorization': 'Bearer ' + S.token,
+    },
+    body: file,
+  });
+  if (!res.ok) {
+    var msg = 'That video could not be sent';
+    try { var j = await res.json(); if (j && j.error) msg = j.error; } catch (e) {}
+    var err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return id;
+}
+
+var justSent = false;
+async function flush() {
+  if (sending || !S.token) return;
+  if (navigator.onLine === false) { paint(); return; }
+  var items;
+  try { items = await outAll(); } catch (e) { return; }
+  if (!items.length) { paint(); return; }
+
+  sending = true;
+  paint();
+  // One request per job+phase, so a batch shot in one place travels together.
+  var groups = {};
+  items.forEach(function (it) {
+    var k = it.projectId + '|' + (it.phaseId || '');
+    (groups[k] = groups[k] || []).push(it);
+  });
+
+  for (var k in groups) {
+    var batch = groups[k].slice(0, 12);
+    try {
+      // Clips go up on their own first, as raw bytes. Only once the file is
+      // stored does the record that points at it get sent — so the office can
+      // never end up with a video entry whose video is not there.
+      for (var vi = 0; vi < batch.length; vi++) {
+        if (batch[vi].kind !== 'video' || batch[vi].blobId) continue;
+        batch[vi].blobId = await sendClip(batch[vi].file, batch[vi].mime);
+      }
+      await api('/api/field/photos', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: batch[0].projectId,
+          phaseId: batch[0].phaseId,
+          photos: batch.map(function (b) {
+            var rec = { name: b.name, date: b.date, size: fmtSize(b.bytes), bytes: b.bytes, gps: b.gps };
+            if (b.kind === 'video') {
+              rec.kind = 'video'; rec.blobId = b.blobId; rec.mime = b.mime;
+              rec.poster = b.poster; rec.duration = b.duration;
+            } else {
+              rec.src = b.src;
+            }
+            return rec;
+          }),
+        }),
+      });
+      for (var i = 0; i < batch.length; i++) { await outDrop(batch[i].id); }
+    } catch (e) {
+      if (e.status === 401) { signedOut(); sending = false; return; }
+      // 402 (subscription lapsed) and 507 (company storage full) are both
+      // "hold on to these" — the photos stay on the phone rather than vanish.
+      sending = false;
+      paint(e.message);
+      return;
+    }
+  }
+  sending = false;
+  justSent = true;
+  paint();
+}
+
+async function paint(note) {
+  var strip = el('strip'), text = el('stripText'), btn = el('stripBtn');
+  var items = [];
+  try { items = await outAll(); } catch (e) {}
+  var n = items.length;
+
+  // Nothing queued, nothing to report, nothing just finished: stay out of the
+  // way. Checking justSent BEFORE this is what lets the confirmation show —
+  // an earlier version returned here and the strip just disappeared mid-send.
+  if (!S.token || (!n && !note && !justSent)) { strip.className = 'strip'; return; }
+  strip.className = 'strip on';
+  btn.style.display = 'none';
+
+  if (note) {
+    strip.className = 'strip on offline';
+    text.textContent = note + (n ? '  ·  ' + n + ' waiting' : '');
+    if (n) { btn.style.display = ''; btn.textContent = 'Retry'; }
+  } else if (!n) {
+    strip.className = 'strip on done';
+    text.textContent = 'All photos sent';
+    justSent = false;
+    setTimeout(function () {
+      if (!sending && !document.querySelector('#strip.sending')) strip.className = 'strip';
+    }, 3500);
+  } else if (sending) {
+    strip.className = 'strip on sending';
+    text.innerHTML = '<span class="spin"></span>&nbsp; Sending ' + n + ' photo' + (n === 1 ? '' : 's') + '…';
+  } else if (navigator.onLine === false) {
+    strip.className = 'strip on offline';
+    text.textContent = n + ' photo' + (n === 1 ? '' : 's') + ' waiting — no signal';
+  } else {
+    strip.className = 'strip on';
+    text.textContent = n + ' photo' + (n === 1 ? '' : 's') + ' waiting to send';
+    btn.style.display = ''; btn.textContent = 'Send now';
+  }
+}
+
+/* ── Screens ────────────────────────────────────────────────────────────── */
+var stack = [];
+function show(id, title, sub, back) {
+  ['scLogin', 'scJobs', 'scJob', 'scPhase'].forEach(function (s) {
+    el(s).classList.toggle('on', s === id);
+  });
+  el('topTitle').innerHTML = title;
+  el('topSub').textContent = sub || '';
+  el('top').classList.toggle('has-back', !!back);
+  window.scrollTo(0, 0);
+}
+
+function statusPill(s) {
+  var label = { active: 'Current', planned: 'Planned', complete: 'Done' }[s] || '';
+  if (!label) return '';
+  return '<span class="pill ' + esc(s) + '">' + esc(label) + '</span>';
+}
+
+function screenLogin() {
+  stack = [];
+  show('scLogin', 'Build<span style="color:var(--rebar-text)">Logger</span> Field', 'Job site photos', false);
+  if (S.name) el('name').value = S.name;
+}
+
+function screenJobs(note) {
+  stack = ['jobs'];
+  show('scJobs', 'Jobs', S.company, false);
+  var box = el('jobsNote');
+  if (note) { box.textContent = note; box.style.display = ''; } else { box.style.display = 'none'; }
+
+  var list = el('jobsList');
+  if (!S.projects.length) {
+    list.innerHTML = '<div class="empty">No jobs yet.<br>Your office adds them in BuildLogger.</div>';
+    return;
+  }
+  list.innerHTML = S.projects.map(function (p, i) {
+    var photos = p.phases.reduce(function (n, ph) { return n + (ph.photos || 0); }, 0);
+    var sub = p.address || p.client || '';
+    return '<button class="row" type="button" data-job="' + i + '">' +
+      '<span class="row-main">' +
+        '<span class="row-name">' + esc(p.name) + '</span>' +
+        '<span class="row-meta">' + statusPill(p.status) +
+          '<span class="row-sub">' + esc(sub) + '</span>' +
+        '</span>' +
+      '</span>' +
+      '<span class="row-count">' + photos + '</span>' +
+      '<span class="row-go" aria-hidden="true">&#8250;</span>' +
+    '</button>';
+  }).join('');
+}
+
+function screenJob(job) {
+  S.job = job; stack = ['jobs', 'job'];
+  show('scJob', esc(job.name), job.client || '', true);
+
+  var maps = 'https://maps.google.com/?q=' + encodeURIComponent(job.address || job.name);
+  el('jobHead').innerHTML =
+    '<div class="f-label">Job</div>' +
+    '<div style="font-family:var(--font-display);font-size:1.2rem;font-weight:600;line-height:1.3">' + esc(job.name) + '</div>' +
+    (job.siteId ? '<div style="color:var(--rebar-text);font-size:0.9rem;margin-top:3px">' + esc(job.siteId) + '</div>' : '') +
+    (job.client ? '<div style="color:var(--muted);font-size:0.9rem;margin-top:3px">' + esc(job.client) + '</div>' : '') +
+    (job.address
+      ? '<a class="job-addr" href="' + esc(maps) + '" target="_blank" rel="noopener">' +
+          '<span class="job-addr-pin" aria-hidden="true">&#9679;</span>' +
+          '<span class="job-addr-text">' + esc(job.address) + '</span>' +
+          '<span class="row-go" aria-hidden="true">&#8250;</span>' +
+        '</a>'
+      : '<div class="hint">No address on this job yet.</div>');
+
+  var list = el('phaseList');
+  if (!job.phases.length) {
+    list.innerHTML = '<div class="empty">This job has no phases yet.</div>';
+    return;
+  }
+  list.innerHTML = job.phases.map(function (ph, i) {
+    return '<button class="row" type="button" data-phase="' + i + '">' +
+      '<span class="row-main">' +
+        '<span class="row-name">' + esc(ph.name) + '</span>' +
+        '<span class="row-meta">' + statusPill(ph.status) +
+          '<span class="row-sub">' + (ph.photos || 0) + ' photo' + (ph.photos === 1 ? '' : 's') + '</span>' +
+        '</span>' +
+      '</span>' +
+      '<span class="row-go" aria-hidden="true">&#8250;</span>' +
+    '</button>';
+  }).join('');
+}
+
+var picked = [];
+function screenPhase(phase) {
+  S.phase = phase; stack = ['jobs', 'job', 'phase'];
+  picked = [];
+  show('scPhase', 'Add photos', S.job.name, true);
+  el('phCtxJob').textContent = S.job.name;
+  el('phCtxPhase').textContent = phase.name;
+  el('phaseErr').style.display = 'none';
+  el('phaseOk').style.display = 'none';
+  el('phCtxStamp').textContent =
+    'Each photo is stamped with the date, time, job and phase' +
+    (navigator.geolocation ? ', plus where the phone was.' : '.');
+  renderTray();
+}
+
+function renderTray() {
+  var tray = el('tray');
+  tray.innerHTML = picked.map(function (p, i) {
+    // A clip shows its poster, which already carries the play mark and length.
+    var thumb = p.kind === 'video' ? (p.poster || VIDEO_TRAY_FALLBACK) : p.src;
+    var label = p.kind === 'video' ? 'video ' : 'photo ';
+    return '<div class="tray-cell">' +
+      '<img src="' + thumb + '" alt="">' +
+      '<button class="tray-x" type="button" data-drop="' + i + '" aria-label="Remove ' + label + (i + 1) + '">&times;</button>' +
+      '<span class="tray-tag">' + esc(fmtSize(p.bytes)) + '</span>' +
+    '</div>';
+  }).join('');
+  var btn = el('btnSend'), hint = el('sendHint');
+  if (picked.length) {
+    btn.style.display = ''; hint.style.display = '';
+    var vids = picked.filter(function (p) { return p.kind === 'video'; }).length;
+    var word = vids === picked.length ? 'video' : (vids ? 'item' : 'photo');
+    btn.textContent = 'Send ' + picked.length + ' ' + word + (picked.length === 1 ? '' : 's');
+    btn.disabled = false;
+  } else {
+    btn.style.display = 'none'; hint.style.display = 'none';
+  }
+}
+
+async function intake(files) {
+  if (!files || !files.length) return;
+  if (!S.job || !S.phase) return;   // nothing to attach them to
+  var err = el('phaseErr');
+  err.style.display = 'none';
+  var btnC = el('btnCamera'), btnP = el('btnPick');
+  btnC.disabled = btnP.disabled = true;
+  var prev = btnC.textContent;
+  btnC.innerHTML = '<span class="spin"></span>';
+
+  var coords = await locate();
+  var ctx = { job: S.job.name, phase: S.phase.name, gps: gpsText(coords) };
+  var skipped = 0;
+
+  var toobig = 0;
+  for (var i = 0; i < files.length && picked.length < 40; i++) {
+    if (isVideoFile(files[i]) && files[i].size > VIDEO_MAX_BYTES) { toobig++; continue; }
+    var p = await prepare(files[i], ctx);
+    if (p) picked.push(p); else skipped++;
+    renderTray();
+  }
+  if (toobig) {
+    err.textContent = toobig + ' video' + (toobig === 1 ? ' was' : 's were') +
+                      ' too large to send (limit ' + fmtSize(VIDEO_MAX_BYTES) + ').';
+    err.style.display = '';
+  }
+
+  btnC.disabled = btnP.disabled = false;
+  btnC.textContent = prev;
+  if (skipped) {
+    err.textContent = skipped + ' file' + (skipped === 1 ? '' : 's') + " couldn't be read and " +
+                      (skipped === 1 ? 'was' : 'were') + ' skipped.';
+    err.style.display = '';
+  }
+}
+
+async function queuePicked() {
+  if (!picked.length) return;
+  var n = picked.length;
+  el('btnSend').disabled = true;
+  for (var i = 0; i < picked.length; i++) {
+    var it = picked[i];
+    var rec = {
+      projectId: S.job.id, phaseId: S.phase.id,
+      name: it.name, date: it.date, bytes: it.bytes, gps: it.gps, at: Date.now(),
+    };
+    if (it.kind === 'video') {
+      // IndexedDB stores the File itself. The clip never becomes a data URL —
+      // that would add a third to its size and have to exist as one string.
+      rec.kind = 'video';
+      rec.file = it.file;
+      rec.mime = it.mime;
+      rec.poster = it.poster;
+      rec.duration = it.duration;
+    } else {
+      rec.src = it.src;
+    }
+    await outAdd(rec);
+  }
+  // Counted locally straight away, so the phase list is honest even before the
+  // photos reach the server.
+  S.phase.photos = (S.phase.photos || 0) + n;
+  picked = [];
+  renderTray();
+  var okBox = el('phaseOk');
+  okBox.textContent = n + ' photo' + (n === 1 ? '' : 's') + ' saved to this phone and queued for the office.';
+  okBox.style.display = '';
+  paint();
+  flush();
+}
+
+/* ── Wiring ─────────────────────────────────────────────────────────────── */
+function signedOut() {
+  clearSession();
+  screenLogin();
+  var e = el('loginErr');
+  e.textContent = 'Signed out. Your office may have changed the access code.';
+  e.style.display = '';
+}
+
+el('loginBtn').addEventListener('click', async function () {
+  var errBox = el('loginErr');
+  errBox.style.display = 'none';
+  var email = el('email').value.trim();
+  var code = el('code').value.trim().toUpperCase();
+  var name = el('name').value.trim();
+  if (!email || !code || !name) {
+    errBox.textContent = 'Fill in all three fields.';
+    errBox.style.display = '';
+    return;
+  }
+  var btn = el('loginBtn');
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
+  try {
+    var r = await api('/api/field-login', { method: 'POST', body: JSON.stringify({ email: email, code: code, name: name }) });
+    S.token = r.token; S.name = r.name; S.company = r.company;
+    saveSession();
+    await boot();
+  } catch (e) {
+    errBox.textContent = e.message || 'Could not sign in.';
+    errBox.style.display = '';
+  }
+  btn.disabled = false; btn.textContent = 'Sign in';
+});
+
+el('signOut').addEventListener('click', async function () {
+  var items = [];
+  try { items = await outAll(); } catch (e) {}
+  if (items.length && !confirm(items.length + ' photo' + (items.length === 1 ? ' is' : 's are') +
+      ' still waiting to send. Sign out anyway? They stay on this phone.')) return;
+  clearSession();
+  screenLogin();
+  paint();
+});
+
+el('jobsList').addEventListener('click', function (ev) {
+  var b = ev.target.closest('[data-job]');
+  if (b) screenJob(S.projects[+b.getAttribute('data-job')]);
+});
+el('phaseList').addEventListener('click', function (ev) {
+  var b = ev.target.closest('[data-phase]');
+  if (b) screenPhase(S.job.phases[+b.getAttribute('data-phase')]);
+});
+el('tray').addEventListener('click', function (ev) {
+  var b = ev.target.closest('[data-drop]');
+  if (b) { picked.splice(+b.getAttribute('data-drop'), 1); renderTray(); }
+});
+
+el('back').addEventListener('click', function () {
+  if (stack[stack.length - 1] === 'phase') screenJob(S.job);
+  else screenJobs();
+});
+el('btnCamera').addEventListener('click', function () { el('fileCam').click(); });
+el('btnPick').addEventListener('click', function () { el('filePick').click(); });
+function onPicked(e) {
+  var files = Array.prototype.slice.call(e.target.files || []);
+  e.target.value = '';           // lets the same photo be picked again
+  intake(files);
+}
+el('fileCam').addEventListener('change', onPicked);
+el('filePick').addEventListener('change', onPicked);
+el('btnSend').addEventListener('click', queuePicked);
+el('stripBtn').addEventListener('click', function () { flush(); });
+
+window.addEventListener('online', function () { paint(); flush(); });
+window.addEventListener('offline', function () { paint(); });
+setInterval(function () { flush(); }, 30000);
+
+async function boot() {
+  if (!S.token) { screenLogin(); paint(); return; }
+  try {
+    var r = await api('/api/field/bootstrap');
+    S.projects = r.projects || [];
+    S.company = r.company || S.company;
+    S.name = r.name || S.name;
+    saveSession();
+    screenJobs(r.uploads && r.uploads.ok === false ? r.uploads.reason : '');
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) { signedOut(); paint(); return; }
+    // Offline at open: the queue still matters, so show what is on the phone
+    // rather than a dead end.
+    screenJobs("Can't reach the office right now. Photos you take will queue on this phone.");
+    el('jobsList').innerHTML = S.projects.length
+      ? el('jobsList').innerHTML
+      : '<div class="empty">Jobs will appear once you have signal.</div>';
+  }
+  paint();
+  flush();
+}
+
+/* ── Inside the packaged iOS / Android app ──────────────────────────────
+   Silent no-ops in a browser. The hardware back button is the one that
+   matters: without this it closes the app mid-job instead of stepping back. */
+(function () {
+  var cap = window.Capacitor;
+  if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) return;
+  document.documentElement.classList.add('native-app');
+  var plugins = cap.Plugins || {};
+  try { plugins.SplashScreen && plugins.SplashScreen.hide && plugins.SplashScreen.hide(); } catch (e) {}
+  try {
+    plugins.App && plugins.App.addListener && plugins.App.addListener('backButton', function () {
+      var top = stack[stack.length - 1];
+      if (top === 'phase') { screenJob(S.job); return; }
+      if (top === 'job') { screenJobs(); return; }
+      plugins.App.exitApp && plugins.App.exitApp();
+    });
+    // Coming back to the app is the moment to try the queue again.
+    plugins.App && plugins.App.addListener && plugins.App.addListener('appStateChange', function (st) {
+      if (st && st.isActive) { paint(); flush(); }
+    });
+  } catch (e) {}
+})();
+
+boot();
+</script>
+</body>
+</html>

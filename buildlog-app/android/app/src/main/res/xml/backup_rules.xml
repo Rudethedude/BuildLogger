@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and earlier backup rules. Same as data_extraction_rules.xml:
+     the biometric sign-in stays on this phone; everything else backs up. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="NativeBiometricSharedPreferences.xml" />
+</full-backup-content>

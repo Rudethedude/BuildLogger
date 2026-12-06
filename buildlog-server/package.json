@@ -1,0 +1,37 @@
+{
+  "name": "buildlog-server",
+  "version": "9.93.0",
+  "description": "BuildLogger backend: accounts, sync, R2 photo storage, field crew API, Stripe billing",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "sync": "node tools/sync.js",
+    "sync:check": "node tools/sync.js --check",
+    "migrate:blobs": "node tools/migrate-blobs.js",
+    "test:sigv4": "node test/sigv4check.js",
+    "test:r2": "node test/r2check.js",
+    "test:migrate": "node test/migratecheck.js",
+    "test:billing": "node test/billcheck.js",
+    "test:stripe": "node test/stripecheck.js",
+    "test:field": "node test/fieldcheck.js",
+    "test:field-ui": "node test/fieldui.js",
+    "test:e2e": "node test/e2e.js",
+    "test:contrast": "node test/contrast.js light && node test/contrast.js dark",
+    "shots": "node test/shots.js",
+    "test:ops": "node test/opscheck.js",
+    "test:video": "node test/videocheck.js",
+    "test:help": "node test/helpui.js",
+    "backup": "node tools/backup.js",
+    "restore:check": "node tools/restore-check.js",
+    "watchdog": "node tools/watchdog.js",
+    "alert:test": "node tools/watchdog.js --test"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.22.3",
+    "stripe": "^22.6.0"
+  }
+}

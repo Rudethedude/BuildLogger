@@ -1,0 +1,24 @@
+# Templated failure handler. Any unit with OnFailure=buildlogger-alert@%n.service
+# lands here with the failed unit's name as the instance, and the watchdog
+# delivers a push saying which job failed and what to run.
+#
+# This exists because a systemd timer that fails is, by default, completely
+# silent. A backup that has been failing since March looks exactly like one
+# that has been working since March.
+[Unit]
+Description=Alert that %i failed
+
+[Service]
+Type=oneshot
+User=buildlogger
+Group=buildlogger
+WorkingDirectory=/opt/buildlogger
+EnvironmentFile=/etc/buildlogger/env
+ExecStart=/usr/bin/node tools/alert-unit-failed.js %i
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/buildlogger
+SyslogIdentifier=buildlogger-alert

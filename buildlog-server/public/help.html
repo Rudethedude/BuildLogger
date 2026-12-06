@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1f2e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
+<title>BuildLogger Help</title>
+<meta name="description" content="Answers to the questions people actually ask about BuildLogger — signing in, sending photos from the job site, storage, billing and getting your photos out.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* ===========================================================================
+   BuildLogger Help — the page that answers the question instead of you.
+
+   Deliberately NOT behind a login. The people who most need help are the ones
+   who cannot get in: a crew member with the wrong access code, an owner who
+   forgot a password. A help centre you have to sign in to read is a help
+   centre that fails exactly when it is needed.
+
+   It is one file with no dependencies beyond the webfont, so it keeps working
+   when the API is down — which is, again, precisely when someone goes looking
+   for it.
+   =========================================================================== */
+:root {
+  --font-display: 'Outfit', 'Segoe UI', system-ui, sans-serif;
+  --font-ui: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+
+  /* Dark is the default, matching the apps. Every value here is carried over
+     from the audited set in the owner app rather than re-picked by eye. */
+  --steel: #1a1f2e;
+  --concrete: #2d3347;
+  --rebar: #e8500a;
+  --rebar-text: #ff8447;
+  --on-rebar: #0d0f14;
+  --chalk: #f0ece4;
+  --fog: #a8acb6;
+  --muted: #b1b5be;
+  --line: rgba(255,255,255,0.36);
+  --focus: #7cc4ff;
+  --success: #6fd3a4;
+  --amber: #ffbb4d;
+  --sink-1: rgba(0,0,0,0.18);
+  --sink-2: rgba(0,0,0,0.28);
+  --lift-1: rgba(255,255,255,0.045);
+  --lift-2: rgba(255,255,255,0.09);
+  --chip: rgba(255,255,255,0.12);
+  --shadow: 0 10px 30px rgba(0,0,0,0.35);
+}
+:root[data-theme="light"] {
+  --steel: #f3f1ec;
+  --concrete: #ffffff;
+  --rebar: #e8500a;
+  --rebar-text: #9c3300;
+  /* NOT white. The brand fill is the same orange in both themes, so the label
+     on it has the same contrast problem in both: white lands at 3.76:1 and
+     fails AA, while this near-black gives 5.10:1. Light mode inherits the
+     answer the dark theme already arrived at. */
+  --on-rebar: #0d0f14;
+  --chalk: #232838;
+  --fog: #585c69;
+  --muted: #4e5260;
+  --line: #8d8779;
+  --focus: #0a4fbd;
+  --success: #196b47;
+  --amber: #805400;
+  --sink-1: #eae7df;
+  --sink-2: #e2ded5;
+  --lift-1: #ffffff;
+  --lift-2: #eeebe4;
+  --chip: rgba(35,40,56,0.10);
+  --shadow: 0 10px 30px rgba(35,40,56,0.10);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --steel: #f3f1ec;
+    --concrete: #ffffff;
+    --rebar-text: #9c3300;
+    --on-rebar: #0d0f14;
+    --chalk: #232838;
+    --fog: #585c69;
+    --muted: #4e5260;
+    --line: #8d8779;
+    --focus: #0a4fbd;
+    --success: #196b47;
+    --amber: #805400;
+    --sink-1: #eae7df;
+    --sink-2: #e2ded5;
+    --lift-1: #ffffff;
+    --lift-2: #eeebe4;
+    --chip: rgba(35,40,56,0.10);
+    --shadow: 0 10px 30px rgba(35,40,56,0.10);
+  }
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+body {
+  background: var(--steel); color: var(--chalk);
+  font-family: var(--font-ui); font-size: 16px; line-height: 1.6;
+  min-height: 100vh; overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+
+.skip {
+  position: absolute; left: -9999px; top: 0; z-index: 200;
+  background: var(--rebar); color: var(--on-rebar);
+  padding: 12px 20px; font-weight: 600;
+}
+.skip:focus { left: 8px; top: 8px; }
+
+/* ── header ───────────────────────────────────────────────────────────────── */
+header {
+  background: var(--sink-2); border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+}
+.wrap { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.logo {
+  font-family: var(--font-display); font-size: 1.5rem; font-weight: 700;
+  letter-spacing: 1px; color: var(--chalk); text-decoration: none;
+  /* A primary navigation target, so it gets a real one rather than the height
+     the glyphs happen to occupy. */
+  display: inline-flex; align-items: center; min-height: 44px;
+}
+.logo span { color: var(--rebar-text); }
+.bar-actions { display: flex; align-items: center; gap: 8px; }
+.icon-btn {
+  min-width: 44px; min-height: 44px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  background: var(--lift-1); color: var(--chalk);
+  border: 1px solid var(--line); border-radius: 8px;
+  font-family: var(--font-ui); font-size: 0.85rem; font-weight: 600;
+  padding: 0 13px; cursor: pointer; transition: background 0.15s;
+}
+.icon-btn:hover { background: var(--lift-2); }
+.icon-btn svg { width: 17px; height: 17px; flex: none; }
+
+/* The header is three controls on one line, and it needed 426px to lay them
+   out — so on every phone narrower than that, "Back to app" hung off the right
+   edge. Labels are dropped before buttons are, and the buttons keep their 44px
+   target either way. */
+@media (max-width: 560px) {
+  .wrap { padding: 0 16px; }
+  .bar { gap: 12px; }
+  .logo { font-size: 1.05rem; letter-spacing: 0.4px; }
+  #themeLabel { display: none; }
+  #themeBtn { padding: 0; }
+  /* Without this the label wraps to two lines inside the button rather than
+     the row admitting it does not fit. */
+  .icon-btn { white-space: nowrap; }
+}
+/* Measured: the labelled row needs 345px of content, so it survives a 390pt
+   phone and not a 375pt one. Below that the label goes and the arrow stays. */
+@media (max-width: 380px) {
+  .back-label { display: none; }
+  .bar-actions a.icon-btn { padding: 0; }
+}
+
+/* ── hero + search ────────────────────────────────────────────────────────── */
+.hero { padding: 40px 0 26px; }
+h1 {
+  font-family: var(--font-display); font-weight: 700;
+  font-size: clamp(1.75rem, 5vw, 2.4rem); line-height: 1.15;
+  letter-spacing: -0.3px; margin-bottom: 10px;
+}
+.lede { color: var(--muted); font-size: 1.05rem; max-width: 56ch; }
+
+.search-wrap { position: relative; margin-top: 24px; }
+.search-wrap svg {
+  position: absolute; left: 15px; top: 50%; transform: translateY(-50%);
+  width: 19px; height: 19px; color: var(--fog); pointer-events: none;
+}
+#q {
+  width: 100%; min-height: 52px;
+  background: var(--concrete); color: var(--chalk);
+  border: 1px solid var(--line); border-radius: 10px;
+  font-family: var(--font-ui); font-size: 1rem;
+  padding: 12px 16px 12px 44px;
+}
+#q::placeholder { color: var(--fog); }
+
+/* ── audience tabs ────────────────────────────────────────────────────────── */
+.tabs {
+  display: flex; gap: 6px; margin: 26px 0 0;
+  background: var(--sink-1); padding: 6px; border-radius: 12px;
+  border: 1px solid var(--line);
+}
+.tab {
+  flex: 1 1 0; min-width: 0; min-height: 46px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: none; border: none; border-radius: 8px;
+  font-family: var(--font-ui); font-size: 0.93rem; font-weight: 600;
+  color: var(--muted); cursor: pointer; padding: 0 10px;
+  transition: background 0.15s, color 0.15s;
+}
+.tab:hover { color: var(--chalk); }
+.tab[aria-selected="true"] { background: var(--rebar); color: var(--on-rebar); }
+.tab svg { width: 17px; height: 17px; flex: none; }
+@media (max-width: 520px) { .tab span { display: none; } .tab { gap: 0; } }
+
+/* ── sections + accordion ─────────────────────────────────────────────────── */
+main { padding: 12px 0 60px; }
+.group { margin-top: 34px; }
+.group > h2 {
+  font-family: var(--font-display); font-size: 1.05rem; font-weight: 600;
+  letter-spacing: 1.2px; text-transform: uppercase;
+  color: var(--rebar-text); margin-bottom: 12px;
+}
+.qa {
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--concrete); margin-bottom: 10px; overflow: hidden;
+}
+.qa > h3 { margin: 0; font-size: inherit; font-weight: inherit; }
+.qa-btn {
+  width: 100%; min-height: 56px; text-align: left;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  background: none; border: none; color: var(--chalk);
+  font-family: var(--font-ui); font-size: 1rem; font-weight: 600; line-height: 1.4;
+  padding: 15px 18px; cursor: pointer;
+}
+.qa-btn:hover { background: var(--lift-1); }
+.qa-btn .chev {
+  flex: none; width: 19px; height: 19px; color: var(--fog);
+  transition: transform 0.2s;
+}
+.qa-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.qa-body { padding: 0 18px 18px; color: var(--muted); }
+.qa-body[hidden] { display: none; }
+.qa-body > * + * { margin-top: 12px; }
+.qa-body strong { color: var(--chalk); font-weight: 600; }
+.qa-body ol, .qa-body ul { padding-left: 22px; }
+.qa-body li + li { margin-top: 7px; }
+.qa-body a { color: var(--rebar-text); }
+
+/* A price table beats three sentences of prose about prices. */
+.help-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.help-table th, .help-table td {
+  text-align: left; padding: 9px 12px 9px 0; border-bottom: 1px solid rgba(139,141,150,0.22);
+}
+.help-table th {
+  font-size: 0.74rem; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--muted); font-weight: 600; border-bottom-color: rgba(139,141,150,0.4);
+}
+.help-table td:not(:first-child) { color: var(--chalk); font-variant-numeric: tabular-nums; }
+.help-table tr:last-child td { border-bottom: none; }
+@media (max-width: 560px) { .help-table { font-size: 0.85rem; }
+  .help-table th, .help-table td { padding-right: 8px; } }
+
+.qa-body h4 {
+  font-family: var(--font-display, inherit); font-size: 1rem; margin: 20px 0 7px;
+  letter-spacing: 0.2px;
+}
+.qa-body h4:first-child { margin-top: 0; }
+kbd {
+  font-family: var(--font-ui); font-size: 0.87em; font-weight: 600;
+  background: var(--chip); color: var(--chalk);
+  border: 1px solid var(--line); border-radius: 5px;
+  padding: 2px 7px; white-space: nowrap;
+}
+.note {
+  border-left: 3px solid var(--amber); background: var(--sink-1);
+  padding: 12px 14px; border-radius: 0 8px 8px 0; font-size: 0.95rem;
+}
+.note.good { border-left-color: var(--success); }
+
+/* ── empty state + footer ─────────────────────────────────────────────────── */
+#empty {
+  text-align: center; padding: 48px 20px; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: 12px; margin-top: 30px;
+}
+#empty strong { display: block; color: var(--chalk); font-size: 1.1rem; margin-bottom: 6px; }
+
+.contact {
+  margin-top: 44px; background: var(--concrete);
+  border: 1px solid var(--line); border-radius: 12px; padding: 26px;
+  box-shadow: var(--shadow);
+}
+.contact h2 { font-family: var(--font-display); font-size: 1.3rem; margin-bottom: 8px; }
+.contact p { color: var(--muted); margin-bottom: 16px; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  min-height: 48px; padding: 0 22px;
+  background: var(--rebar); color: var(--on-rebar);
+  border: none; border-radius: 9px; text-decoration: none;
+  font-family: var(--font-ui); font-size: 0.98rem; font-weight: 600;
+  cursor: pointer;
+}
+/* Hover goes lighter in both themes. Darkening it in light mode would have
+   looked more conventional and dropped the near-black label below AA. */
+.btn:hover { background: #ff6b35; }
+.btn svg { width: 18px; height: 18px; }
+footer {
+  border-top: 1px solid var(--line); margin-top: 44px; padding: 24px 0 40px;
+  color: var(--fog); font-size: 0.88rem;
+  display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between;
+}
+footer a {
+  color: var(--fog);
+  display: inline-flex; align-items: center; min-height: 44px;
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to answers</a>
+
+<header>
+  <div class="wrap bar">
+    <a class="logo" href="/">BUILD<span>LOGGER</span></a>
+    <div class="bar-actions">
+      <button class="icon-btn" id="themeBtn" type="button" aria-label="Switch colour theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <span id="themeLabel">Light</span>
+      </button>
+      <a class="icon-btn" href="/" aria-label="Back to app">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        <span class="back-label">Back to app</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<div class="wrap hero">
+  <h1>How can we help?</h1>
+  <p class="lede">The questions people actually ask, answered properly. Most problems here are fixed in under a minute.</p>
+
+  <div class="search-wrap">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+    <label for="q" class="skip">Search help</label>
+    <input id="q" type="search" placeholder="Search — try “photos didn’t arrive” or “access code”" autocomplete="off">
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Who are you?">
+    <button class="tab" role="tab" id="tab-all"   aria-selected="true"  aria-controls="main" data-scope="all">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Everything</span></button>
+    <button class="tab" role="tab" id="tab-field" aria-selected="false" aria-controls="main" data-scope="field">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg><span>On the job site</span></button>
+    <button class="tab" role="tab" id="tab-office" aria-selected="false" aria-controls="main" data-scope="office">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M3 9h6"/></svg><span>In the office</span></button>
+  </div>
+</div>
+
+<main id="main" class="wrap" tabindex="-1">
+
+<!-- ══════════════════ JOB SITE ══════════════════ -->
+<section class="group" data-scope="field">
+  <h2>On the job site</h2>
+
+  <article class="qa" id="install">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Putting BuildLogger on your phone<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>There is nothing to download from an app store. Open the link your office sent you in your phone’s browser, then add it to your home screen so it opens like any other app:</p>
+      <p><strong>iPhone —</strong> open the link in Safari, tap the <strong>Share</strong> button at the bottom (the square with an arrow coming out of it), scroll down and tap <strong>Add to Home Screen</strong>.</p>
+      <p><strong>Android —</strong> open the link in Chrome, tap the <strong>⋮</strong> menu at the top right, then <strong>Add to Home screen</strong> or <strong>Install app</strong>.</p>
+      <div class="note">On iPhone this only works in Safari. If you opened the link inside Facebook, Messages or Gmail, tap the <strong>⋯</strong> or compass icon first and choose <strong>Open in Safari</strong> — otherwise there is no Add to Home Screen option to find.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="signin-field">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Signing in for the first time<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>You need three things, and only one of them is a secret:</p>
+      <ol>
+        <li><strong>Company email</strong> — your boss’s BuildLogger email, not yours. It is the same for everyone on the crew.</li>
+        <li><strong>Access code</strong> — six characters, from your office.</li>
+        <li><strong>Your name</strong> — type it however you like. It is what shows against the photos you send, so the office knows who took them.</li>
+      </ol>
+      <p>You do not need your own account, a password, or an email address of your own.</p>
+      <p><strong>If it says the code is wrong:</strong> check you have the company email rather than your own, and that the code has not been changed — the office can see the current one and can read it out to you.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="send-photos">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Sending photos from the job<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <ol>
+        <li>Tap the job you are on.</li>
+        <li>Tap the phase you are shooting — foundation, framing, rough-in, whatever the office set up.</li>
+        <li><strong>Take photo</strong> uses the camera. <strong>From gallery</strong> picks ones you already took.</li>
+        <li>Tap <strong>Send now</strong>.</li>
+      </ol>
+      <p>Photos go to the job and phase shown at the top of the screen, stamped with your name and the date. Nothing else is asked of you — no forms to fill in, no captions required.</p>
+      <div class="note good">You can keep shooting while photos are uploading. Sending happens in the background.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="video">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Taking video, not just photos<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Video works everywhere photos do. Tap <strong>Take Photo</strong> and switch your camera to video, or pick a clip from your camera roll with <strong>Gallery</strong>. It files into the same job and phase.</p>
+      <p>Clips show up in the list with a play mark and their length on the thumbnail, so you can tell at a glance what is a photo and what is footage. Tap one to play it; it plays in place rather than taking over the screen.</p>
+      <p>A video is kept exactly as your phone recorded it — nothing is re-compressed. That is deliberate: an untouched file is what holds up if the footage is ever the thing being argued about.</p>
+      <div class="note">Video is much heavier than photos — a minute of 4K is roughly 350MB, where a photo is under half a megabyte. A single clip can be up to 200MB. Keep an eye on your storage if the crew films a lot.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="no-signal">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">No signal on site — do the photos get lost?<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p><strong>No.</strong> Photos queue up on your phone and go on their own as soon as you have coverage again. Keep taking them.</p>
+      <p>The strip at the bottom of the screen tells you where things stand — how many are waiting, and when they went. If it still says photos are waiting after you are back in service, open the app and leave it on screen for a few seconds; sending resumes when the app is in front of you.</p>
+      <div class="note">Don’t delete the photos from your camera roll until the app has said they are sent.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="wrong-phase">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">I sent photos to the wrong job or phase<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Not a problem, and not something you need to fix from the phone. Tell whoever runs the office — they can move photos between jobs and phases in a couple of clicks, and the photos themselves are untouched.</p>
+      <p>To avoid it next time: the job and phase you are adding to are always shown at the top of the screen before you send.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="shared-phone">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Sharing a phone, or handing it to someone else<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Tap <strong>Sign out</strong>, then sign back in with the other person’s name. Photos are stamped with whoever was signed in when they were sent, so this is worth doing if it matters who shot what.</p>
+      <p>If a phone is lost or someone leaves the crew, ask the office to change the access code. That signs out every phone at once and takes about five seconds.</p>
+    </div>
+  </article>
+</section>
+
+<!-- ══════════════════ OFFICE ══════════════════ -->
+<section class="group" data-scope="office">
+  <h2>Setting up your crew</h2>
+
+  <article class="qa" id="crew-setup">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Getting the crew app to your guys<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>In the app, open the menu and choose <strong>Field Crew App</strong>. You will see a link and a six-character access code. Text both to your crew.</p>
+      <p>They open the link, add it to their home screen, and sign in with your company email, that code and their own name. No accounts to create, no licences to buy, no app store.</p>
+      <div class="note">The code is the only thing protecting your photos, so treat it like a gate key rather than a password — fine to text to your crew, not fine to put on a sign in the truck. Change it whenever someone leaves.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="rotate-code">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Changing the access code<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Menu → <strong>Field Crew App</strong> → <strong>Change the code</strong>.</p>
+      <p>Every phone currently signed in is signed out immediately, and anyone still on the crew needs the new code. Photos already sent are not affected. Do this when someone leaves, or if a phone goes missing.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="missing-photos">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">A crew member says they sent photos, but I don’t see them<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Almost always one of three things, in this order of likelihood:</p>
+      <ol>
+        <li><strong>They are still queued on the phone.</strong> No coverage on site. Ask them to open the app somewhere with signal and leave it on screen for a few seconds.</li>
+        <li><strong>They went to a different job or phase.</strong> Check the other phases on that job first — it is easy to shoot framing photos while the app is still set to foundation.</li>
+        <li><strong>Your video allowance is full.</strong> Video uploads stop when you are full; photos are unlimited and keep going. Open <strong>Billing</strong> and see if you are at your limit.</li>
+      </ol>
+      <p>Refresh the app once before digging further — the office view updates when it syncs, not the instant a photo lands.</p>
+    </div>
+  </article>
+</section>
+
+<section class="group" data-scope="office">
+  <h2>Your photos</h2>
+
+  <article class="qa" id="folders">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Finding your way around: projects are folders<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>BuildLogger is laid out like the file browser you already use, in two columns down the left. The narrow one on the outside is where you are in the app and nothing else — <strong>All projects</strong>, <strong>Photos</strong>, <strong>Reports</strong>, <strong>Deleted files</strong>. It is deliberately slim, so the list beside it gets the width.</p>
+      <p>The second column is your jobs: your folders, the projects in them, and the phases of whichever project is open. Each project is a folder and the phases inside it are the folders inside that. <strong>Click a project's name and it opens and drops its phases out underneath it</strong>, indented a step in with a hairline running back up to the job they belong to, so a phase never reads as a project. Click that name again and the phases fold away. The small arrow beside the name does the same thing on its own if you would rather look without leaving the page.</p>
+      <p>Drag the edge of the jobs column to make it wider or narrower — useful when your job names are long — and it stays where you put it. Double-click that edge to put it back where it started.</p>
+      <p>Across the top of whatever you are looking at is the path — <strong>All projects / 47 Elmwood Ave / Site Preparation</strong>. Every step in it is clickable, so going back up a level is one click rather than hunting for a Back button. Under the path is the name of where you are, how much is in it, and the buttons for it: Upload, New phase, Share.</p>
+      <p>Every page is built the same way, top to bottom: the path, then the name of where you are and the buttons for it, then the <strong>tabs</strong>, then the filters. The tabs are the views of whatever you are in — <strong>Photos · Checklist · Reports · Documents</strong> on a job, <strong>Reports · Templates</strong> on the reports page, <strong>Projects · Phases · Photos</strong> on deleted files. They sit under the job's name on purpose: a tab belongs to the thing above it, which is how <em>Photos</em> can be both a place in the left rail and a view of one job without the two being confused. Whichever of the four destinations you are on, the path, the name and the tabs land in the same spot, so moving between them does not shift the page around.</p>
+      <p>Below that is a row of buttons carrying their own counts. On the projects list it is your statuses — <strong>Planned 3 · Current 7 · Completed 12</strong> — so you can see the shape of the business without clicking anything, and one click filters to it. Inside a project it is every phase of that job, with how many photos are in each, and a <strong>+ Phase</strong> button at the end. Click one to move to it. If the row runs past the edge of the screen an arrow appears; swipe it sideways for the rest.</p>
+      <p>Search lives across the top of the window and is always there. The <strong>&#9432;</strong> button at the right of the action row opens a details panel beside the list — project information, who has access, a preview of the selected photo. It stays shut until you ask for it and remembers which way you left it.</p>
+      <p>On a phone there is no room for a permanent list, so the <strong>&#9776;</strong> button at the top left of the content slides the same folders in over the page. Tap a project or a phase and it closes again and takes you there.</p>
+      <div class="note good">Dragging a project onto a status folder, or a photo onto a phase, still works — the folders are the same projects and phases, shown a different way.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="views">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Seeing your photos as a list or as thumbnails, and moving them between phases<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Two small buttons at the top right of the Photos tab switch how the photos are shown. <strong>Detail view</strong> is the list — filenames, notes, dates and sizes, best for finding a named file. <strong>Thumbnail view</strong> is a grid of pictures, best for finding the shot of the cracked drywall by looking at it. BuildLogger remembers which one you prefer.</p>
+      <p>Filed a photo in the wrong phase? <strong>Drag it</strong> — from either view — onto the phase you want. Two places accept it: the phase folders down the left, and the row of phase buttons above the photos. The one you're dragging over lights up.</p>
+      <p>If you have several photos selected, dragging any one of them moves the whole lot.</p>
+      <p>On a phone, press and hold a photo until it lifts — about a quarter of a second — then drag it to the phase and let go. Holding first is what tells BuildLogger you mean to move it rather than scroll the list. <strong>Move to…</strong> in the selection bar does the same job if you prefer.</p>
+      <p>Every photo has a <strong>tick circle</strong> — top-left on a thumbnail, first column in the list. That is the simplest way to pick several: tick the ones you want, no keyboard needed. With a mouse it appears when you hover; on a phone it is always there.</p>
+      <p>The other ways still work. With a mouse, one click shows a photo without selecting it, <strong>Ctrl</strong> (<strong>⌘</strong> on a Mac) and click adds one at a time, <strong>Shift</strong> takes a run, and dragging a box across empty space sweeps up everything it crosses. On a phone, tap photos to add them one by one, or hold one and let go.</p>
+      <div class="note good">Pressing the middle of a photo and moving is always a drag; pressing the tick is always a selection. They never fight for the same press.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="statuses">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Renaming your statuses, and adding your own<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Planned, Current, Completed and Cancelled are only a starting point. Every trade runs its board differently, so they're yours to change.</p>
+      <p>There are two ways in, and they both open the same little panel:</p>
+      <ul>
+        <li>The <strong>small arrow</strong> on any status button above the project list.</li>
+        <li>The <strong>coloured status</strong> in a project's row. From there it also offers to move that one project somewhere else, which is usually what you wanted anyway.</li>
+      </ul>
+      <p>Type the new name and press Enter, or pick one of the eight colours. The change lands everywhere at once — the buttons, the table, the folder list on the left, the New Project box and the selection bar.</p>
+      <p>To add, remove or reorder statuses, press <strong>+ Status</strong> at the end of the row, or <strong>Manage statuses</strong> in the panel. Deleting one that has projects on it asks first and tells you where those projects will go, so nothing disappears quietly.</p>
+      <div class="note good">Renaming is safe. BuildLogger keeps each status's identity separate from its name, so your projects stay exactly where they were, no matter how many times you rename it.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="folders">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Organising jobs into folders<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Projects live in <strong>folders you make and name yourself</strong>, nested as deep as you like — the same way you already keep job files on a drive. <em>2026 Job Folders</em> → <em>Crown Castle</em> → the jobs. Or <em>Bids</em>, <em>Archive</em>, by client, by year, by crew. However you think about the work.</p>
+
+      <h4>Making and naming them</h4>
+      <ul>
+        <li><strong>New folder</strong> at the top of the jobs column makes one at the top level; the same button in the page header makes one inside whatever folder you are looking at.</li>
+        <li><strong>Rename</strong> — double-click a folder in the jobs column, or press <kbd>F2</kbd> on it, or use <strong>⋯ → Rename</strong>. Type over it and press Enter.</li>
+        <li><strong>Move</strong> — drag a folder onto another folder. <strong>⋯ → Move to…</strong> does the same from a list, which is easier on a phone.</li>
+        <li><strong>Delete</strong> — <strong>⋯ → Delete folder</strong>. Whatever was inside moves up one level. <em>No project is ever deleted by deleting a folder.</em></li>
+      </ul>
+
+      <h4>Putting jobs in them</h4>
+      <p>Drag a project from the jobs column — or from the table — onto a folder. The <strong>⋯</strong> beside a project offers the same thing as a list. A job sits in one folder at a time; a job in no folder sits at the top level, which is where everything starts.</p>
+
+      <h4>Getting around</h4>
+      <ul>
+        <li>Click a folder to open it. The page shows the folders inside it first, then the jobs, and the breadcrumb across the top walks you back up.</li>
+        <li>The number beside a folder counts <em>everything inside it</em>, including jobs in folders further down.</li>
+        <li><strong>Find…</strong> at the top of the jobs column searches every folder at once and opens whatever holds a match. With a few hundred jobs this is usually faster than clicking down to one.</li>
+        <li>Drag the <strong>edge of the jobs column</strong> to make it wider — useful when job names are long. Double-click the edge to put it back. The width is remembered.</li>
+      </ul>
+
+      <div class="note good">Statuses did not go anywhere. Every job still has one, the coloured dot beside it in the tree shows it, and the pills across the top of the Projects page still filter by it. Folders are about <em>where</em> a job lives; a status is about <em>how it is going</em>. If you preferred the old grouping, the dropdown at the top of the jobs column still offers <strong>By status</strong>, <strong>By client</strong> and <strong>All projects</strong>.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="punchlist">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Punch lists, closeout, and the reports that come out of them<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Every photo has a <strong>Note</strong> under it, in the details panel on the right. Shoot the cracked drywall, write what needs doing, move on. The note travels with the photo everywhere it appears, and it prints.</p>
+      <p>Each phase also has a <strong>Checklist</strong> tab. An item is a line of text with a status and any number of photos hanging off it, which covers both directions of the job:</p>
+      <ul>
+        <li><strong>Punch list</strong> — the photo comes first. Write the note, then press <strong>Add to checklist</strong> and the photo becomes an item with your wording already on it.</li>
+        <li><strong>Closeout</strong> — the words come first. Add an item saying what photo is still needed, and whoever goes out attaches it later with the paperclip button. Until then the item reads <em>Photo still needed</em>, so nothing gets forgotten.</li>
+      </ul>
+      <p>Tick an item off when it's done and BuildLogger records who signed it off and when. The number on each phase button is how many items are still open.</p>
+      <p>The <strong>Reports</strong> tab, beside Photos and Checklist, is where you build and keep your own reports. Press <strong>+ Punch List</strong>, <strong>+ Closeout</strong> or <strong>+ Photo Log</strong> to start from something sensible, or <strong>+ New report</strong> for a blank one. Give it a name, choose which phases it covers — leave them all unticked for every phase, including ones you add later — say whether you want open items, completed ones, all of them or none, and pick which <strong>template</strong> it prints on. Save it and it stays on that project, so next month it is one press of <strong>Build</strong>.</p>
+      <p>There is also a <strong>Report</strong> button on the Photos and Checklist tabs, which prints the phase you are looking at without saving anything.</p>
+      <p>Either way the document is whatever your template says it is — by default: job number, client, address, every item numbered with its photos and notes, status against each one, and two signature lines. Name a phase "Punch List" and you get a <strong>Punch List Report</strong>; name it "Closeout" and you get a <strong>Closeout Report</strong>. Print it, or choose Save as PDF in the print dialog to email it.</p>
+      <div class="note good">The report is built on your device, so it works on site with no signal.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="letterhead">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Building your own report, the way you want it to read<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>A report in BuildLogger is a <strong>template</strong> applied to a <strong>job</strong>. The template is the document — your letterhead, your wording, and which sections it has. The job decides which phases and items fill it in. Set a template up once and every report built on it comes out the same way.</p>
+      <p><strong>Reports</strong> in the narrow column on the far left → the <strong>Templates</strong> tab → <strong>Edit</strong> on one, or <strong>+ New template</strong>. What opens is a page, not a form. You type straight onto it, and you move things where you want them.</p>
+
+      <h4>The band at the top is yours to arrange</h4>
+      <p>Your company details, the report title, your logo — each is a box, and each behaves like a window. Want your company on the left instead of the right? Drag it there. Want the logo above your name? Drag it up.</p>
+      <ul>
+        <li><strong>Move it</strong> — hover a box and a <strong>title bar</strong> appears above it with the box's name on it. Drag that bar. It always moves the box, even when the cursor is sitting in the text. Boxes snap to a light grid so things line up; hold <kbd>Alt</kbd> while dragging for finer control, and blue lines appear when an edge meets a margin or the centre of the page.</li>
+        <li><strong>Resize it</strong> — eight handles, four corners and four edges, same as a window. Pull the left edge and the left edge moves; pull the top and the top moves.</li>
+        <li><strong>Change how it looks</strong> — the <strong>⚙</strong> on the title bar: text size, weight, colour, alignment across and down, fill, border and padding. On a filled box the text colour is picked for you so it stays readable against your accent.</li>
+        <li><strong>In one press</strong> — the <strong>≡</strong> button has <em>Put on the left</em>, <em>Centre on the page</em>, <em>Put on the right</em> and <em>Full width</em>, for when you would rather not drag at all.</li>
+        <li><strong>No mouse?</strong> — click a box and use the arrow keys. <kbd>Alt</kbd> and an arrow resizes instead. Arrow keys move in the same steps a drag snaps to.</li>
+        <li><strong>Add to it</strong> — <strong>+ Add to header</strong> puts a <em>Company logo</em>, a <em>Picture box</em>, a text box, a line, the company details or the title onto the band.</li>
+        <li><strong>How tall</strong> — drag the handle under the band, or set it in <strong>Page setup</strong>.</li>
+      </ul>
+
+      <h4>Typing on it</h4>
+      <p>Click your company name, address, phone, email or licence and type. On a <em>Company logo</em> box press <strong>+ Add your logo</strong> and pick any image file — it is scaled down for you, so a photo of your sign off your phone is fine. A single click puts the cursor where you clicked; the title bar is what picks the box up, so clicking to edit never costs you the ability to move it.</p>
+
+      <h4>The body of the document</h4>
+      <p><strong>+ Section</strong> adds to the part that flows down the page:</p>
+      <ul>
+        <li><strong>Text</strong> — your own words. Bold, italic, headings and lists are on the toolbar.</li>
+        <li><strong>Picture</strong> — a picture you add, with a note underneath it. Set it to full width, two thirds, half or a third, and left, centre or right.</li>
+        <li><strong>Photo box</strong> — an empty cutout. You leave it empty in the template and fill it from the job's own photos when you build the report. See "Photo boxes" below.</li>
+        <li><strong>Company logo</strong> — your logo on its own line.</li>
+        <li><strong>Box</strong> — a bordered box in your accent colour, for terms, a warranty clause or anything that should stand out.</li>
+        <li><strong>Job details, Checklist items, Noted photos, All photos, Documents, Signature lines</strong> — these fill themselves in from the job. On the page they show real content from one of your jobs, so you can see how much room they take.</li>
+        <li><strong>Divider, Spacer, Page break</strong> — a line, a gap, or a fresh sheet for whatever follows.</li>
+      </ul>
+      <p>Every section has ▲ ▼ ✕ controls, and the list down the right-hand side does the same thing.</p>
+
+      <h4>Photo boxes: cutouts you fill per job</h4>
+      <p>A <strong>photo box</strong> is a hole in the page shaped like a photo — or several. A new box holds <strong>two, side by side in two columns</strong>, because a page of job photos is almost never one picture. In the template you decide how many it holds, how they are laid out, how big they are and what belongs in each one — <em>Behind-the-wall shot</em>, <em>Equipment tag</em>, <em>Before</em>, <em>After</em>. You do not put a photo in it there, because one template prints for every job you run.</p>
+      <p>You can write the notes in the template too, and they come through as the starting text on every report built on it — handy when the same nine shots are wanted on every job. Changing one on a report changes it for that report only, and clearing it leaves it clear rather than snapping back.</p>
+      <p>Each slot is <strong>numbered</strong>, and the numbers run on through the whole document, so the wording above can say "see photo 4" and mean it. <strong>1,2,3 on</strong> in the box's controls turns the numbers off if you would rather not have them.</p>
+      <p>The photo goes in when you <strong>build the report</strong>:</p>
+      <ul>
+        <li><strong>Click a cutout</strong> and the job's own photos come up — every phase the report covers. Tap one and it drops into that slot. The <strong>✕</strong> on the slot takes the photo out again.</li>
+        <li><strong>Write a note</strong> under each photo. Every slot has its own line, empty slots included — a box three across and three down gives you nine photos and nine notes. Click the line beneath a photo and type.</li>
+        <li><strong>Rearrange them</strong> — grab the <strong>⋮⋮</strong> handle on a slot and drag it onto another; they swap places and the note and label go with the photo. On a phone, drag it with your finger. The <strong>←</strong> and <strong>→</strong> buttons do the same one step at a time.</li>
+        <li><strong>Number them your way</strong> — click the number in the top-left corner and type over it. "1" can become "A", "2b" or anything up to six characters. Clear it and the running number comes back.</li>
+        <li><strong>Add a photo to the box</strong> — <strong>+ Photo</strong> under it adds another slot, up to twelve. The <strong>−</strong> on a slot removes that one, and the photos after it shuffle up so nothing is stranded in an empty frame.</li>
+        <li><strong>Change the layout</strong> — the <strong>col</strong> button cycles one, two and three across. <strong>Resize</strong> by dragging the orange grip at the bottom-right: down makes the photos taller, sideways makes the whole box narrower.</li>
+        <li><strong>Add another box</strong> — <strong>+ Box</strong> puts a fresh one below, for this report only. <strong>− Box</strong> takes one of those away again. Your template is untouched, so every other job still prints the boxes you designed.</li>
+      </ul>
+      <p>A box you never fill still prints, as an empty frame with its label on it — which is the point on a closeout, where <em>Photo still needed</em> is the thing somebody has to go and deal with. The grips, the <strong>+</strong> and the note placeholders are screen furniture and never appear on paper.</p>
+      <div class="note good">Every template starts with a photo box in it, and the <strong>Closeout package</strong> and <strong>Photo board</strong> templates come with four named slots — required photos on the closeout, and before/after/detail on the photo board. Edit the labels to match the way your trade talks.</div>
+
+      <h4>Templates that come with the app</h4>
+      <p><strong>+ New template</strong> opens the same list the Templates tab shows, grouped by what they are for. Every one is an ordinary template once made: rename it, cut what you do not use, add your own wording and terms.</p>
+      <ul>
+        <li><strong>Basics</strong> — Standard, Photo log, Photo board, and a blank letter page.</li>
+        <li><strong>Everyday</strong> — Daily field report, Progress / draw request, Existing conditions.</li>
+        <li><strong>Inspections</strong> — Residential, Commercial, Wireless site inspection (TIA-222) and Post-modification inspection.</li>
+        <li><strong>Changes and issues</strong> — Change order request, Incident report, Safety meeting record, Storm damage / claim.</li>
+        <li><strong>Handover</strong> — Punch list, Final walkthrough, Closeout package.</li>
+      </ul>
+      <p>The residential inspection follows the usual standards of practice, section by section — roof, exterior, structure, heating and cooling, plumbing, electrical, attic, interior. The commercial one is laid out as a property condition assessment: executive summary, property description, system-by-system observations, opinions of probable cost, limiting conditions.</p>
+      <p>The two wireless templates are written against <strong>ANSI/TIA-222 Revision I</strong>, which took effect on 1 January 2024. The site inspection covers the structure, mounts, compound, lighting and marking, with places for plumb, twist and guy tensions; the usual intervals are three years for guyed structures and five for self-supporting structures and monopoles, and after any extreme wind or ice event. The post-modification inspection is the one Revision I asks for when a mount is newly installed or structurally modified.</p>
+      <div class="note">These are starting points written in plain, neutral wording, not legal or engineering advice. Read each one and make it yours before you send it to anybody.</div>
+
+      <h4>Terms, qualifications and the rest</h4>
+      <p>Your standing wording lives in the clause library — Terms &amp; Conditions, Qualifications &amp; Exclusions, Scope of Work, Warranty, Payment Terms, Licensing &amp; Insurance, Safety, Acceptance. Pick one and it drops into the document as ordinary text you can edit for that one report.</p>
+      <p>You add one from the same places you add a section: <strong>+ Add a section or terms here</strong> at the end of the page, the <strong>+</strong> on any section, the button on the right-hand rail, or <strong>+ Terms</strong> on the toolbar. Every one of them opens the same menu with <strong>Sections</strong> and <strong>Terms &amp; clauses</strong> across the top — switch to Terms and the clause goes in exactly where you opened the menu, so terms at the end of the document are two taps from the bottom of the page.</p>
+      <p>The library is shared across every template, because your terms do not change from one document to the next. <strong>Edit the clause library</strong> at the bottom of that menu — or <strong>Terms &amp; clauses</strong> on the Templates tab — is where you rewrite them, add your own, or put the starters back.</p>
+      <div class="note">The wording that ships with BuildLogger is a plain starting point, not legal advice. Read it, change it to match how you actually work, and have anything that matters checked by someone qualified.</div>
+
+      <p><strong>Insert field</strong> drops a placeholder into your text that fills in per job: <code>{{client}}</code>, <code>{{address}}</code>, <code>{{job_number}}</code>, <code>{{date}}</code>, plus your own <code>{{company}}</code>, <code>{{license}}</code>, <code>{{co_phone}}</code>, <code>{{co_email}}</code> and <code>{{co_address}}</code>. Write "The work at {{address}} was completed on {{date}}" once and it is right on every job after that.</p>
+      <p>Press <strong>Save template</strong> and you are done. Come back and change it whenever you like — the next report you build picks the change up.</p>
+      <div class="note good">What you see on the page is what prints. The page in the editor is a real Letter page at real size; on a narrow screen it is zoomed to fit rather than squashed, so the letterhead you arrange is the letterhead that comes out of the printer.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="approval">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Sending a report to the client for approval<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>A printed report says what you did. An approved one says the client agreed. <strong>Send for approval</strong> on any report makes a link you can text or email to whoever has to accept it.</p>
+      <p>They open it on their phone — no app, no account, no sign-in. They read the report exactly as you laid it out, and press <strong>Approve</strong>. They type their name, and they can add a line if they want to. That is the whole thing.</p>
+      <h4>What you see back</h4>
+      <ul>
+        <li>The report card tells you whether the link has been opened and how many times.</li>
+        <li>When they approve, the card reads <strong>Approved by [name]</strong> with the date and time.</li>
+        <li>From then on, <strong>the approval prints on the report itself</strong>, above the signature lines, with the name, the time and anything they wrote.</li>
+      </ul>
+      <h4>What the link can and cannot do</h4>
+      <p>It shows <strong>one report</strong> and the photos that appear in it. It carries no sign-in. It cannot see your other jobs, your other reports, your photo library, your billing or anything else about the account — and the photos in that one report are the only files it will serve.</p>
+      <p><strong>Rebuild with the latest</strong> makes the link show the report as it stands now, if you have changed it since. <strong>Turn it off</strong> kills it: anyone still holding it sees that it has expired. Links also expire on their own after thirty days.</p>
+      <div class="note">An approval is a record of what somebody did on a date — their name, the time, and their words. It is not a signature service and BuildLogger does not present it as one.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="styles">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Keeping more than one kind of report<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>A punch list and a closeout package are different documents, not the same one printed twice. The Reports page has three tabs for this:</p>
+      <ul>
+        <li><strong>Reports</strong> — every report you have saved, grouped by job.</li>
+        <li><strong>Templates</strong> — the eighteen that come with the app, each drawn as a small picture of the page it makes. <strong>Preview</strong> opens the real document on your own letterhead so you can see what it looks like before you commit; <strong>Use this</strong> copies it into your own.</li>
+        <li><strong>Custom templates</strong> — the ones you have made. A template marked <strong>Added</strong> on the Templates tab is already here.</li>
+      </ul>
+      <p><strong>+ New template</strong> on your own tab is the quick way in: the same list, without the pictures. Either way it borrows the letterhead you already set up, so you never retype your address.</p>
+      <p>On each of your own templates you can <strong>Edit</strong>, duplicate it, make it your default (the tick), or delete it. One is always marked <strong>Default</strong>: that is what a new report and the quick <strong>Report</strong> button on a phase use.</p>
+      <p>When you build or edit a report, the template is one of its settings — pick it from the row of page thumbnails. Deleting a template that reports are using does not break them; they fall back to your default, and BuildLogger tells you how many before you confirm.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="reportspage">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Finding every report you have, in one list<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p><strong>Reports</strong> sits in the narrow column on the far left, under Photos. It is every report you have saved, across every job, grouped under the job each one belongs to.</p>
+      <p>From here you can <strong>Build</strong> one straight to the screen or the printer, <strong>Edit</strong> what it covers, duplicate it, or delete it — without opening the job first. Press the project name to drop into that job's own Reports tab.</p>
+      <p><strong>+ New report</strong> asks which job it is for, then takes you to the editor. If you only have one job it skips the question.</p>
+      <p>The <strong>Templates</strong> tab beside Reports is where the documents themselves live — see "Building your own report" above.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="export">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Getting my photos out<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Menu → <strong>Export Data (Backup)</strong> gives you everything — every project, phase and photo — in one file you keep.</p>
+      <p>Do this before you cancel, and it is not a bad habit once a quarter regardless. Your photos are yours; there is no step where BuildLogger holds them hostage.</p>
+      <div class="note good">If you are being asked for photos in a dispute or a lien claim, export the job first and work from your own copy.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="deleted">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">I deleted something by mistake<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Deleted photos, phases and projects go to <strong>Deleted files</strong> in the narrow column on the far left rather than disappearing. It is a page of its own, the same as Photos and All projects, with a tab each for Projects, Phases and Photos and a count on each one.</p>
+      <p>Find what you lost, press <strong>Restore</strong>, and it goes back where it came from. Anything left in there is permanently deleted after 30 days, and each row tells you how many days it has left.</p>
+      <p>If you have already emptied the trash, get in touch before you do anything else — there are saved snapshots of your account behind the scenes and we can often recover from one. The sooner you ask, the better that goes.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="homeowner">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Sending photos to a homeowner or GC<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>You can send someone a link that lets them add photos to one specific job without an account and without seeing anything else you have. Useful for a homeowner documenting a problem, or a GC on a job you are subbing.</p>
+      <p>Links can be set to expire, and you can revoke one at any time. Anything sent through a link arrives for you to review before it joins the job.</p>
+    </div>
+  </article>
+</section>
+
+<section class="group" data-scope="office">
+  <h2>Storage &amp; billing</h2>
+
+  <article class="qa" id="storage">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">What counts toward my storage, and what happens when it is full<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p><strong>Video, and only video.</strong> Photos and documents are unlimited on every tier and do not count toward the number you see under Billing. A photo is compressed on the way in to around 350&nbsp;KB, so a whole crew shooting all day for years does not add up to much; video is stored as recorded, and one clip can be 200&nbsp;MB.</p>
+      <p>Each plan includes a video allowance — 50&nbsp;GB on Solo, 250&nbsp;GB on Crew, 1&nbsp;TB on Company. We email you at 80% and again at 95%.</p>
+      <p>The same file sent twice is only stored once, so a crew member re-sending a batch they weren’t sure about costs you nothing.</p>
+      <p><strong>When the video allowance is full,</strong> new video uploads stop. Photos keep uploading, and everything already there stays readable, exportable and safe — nothing is deleted and nothing is held to ransom. You have two ways out: add a 100&nbsp;GB video block under <strong>Billing</strong>, or export an old job, delete it, and empty the trash to reclaim the space.</p>
+      <div class="note">Deleting photos does not free space until you empty the trash. That is deliberate — it is what makes “deleted by mistake” recoverable.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="dashboard">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">The dashboard<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p><strong>Dashboard</strong> is the first thing in the left rail. It answers one question — what has happened since you last looked — and everything on it is a way back into the work.</p>
+      <p>On a phone it is also where you land when you sign in, because it reads as one column and the job list does not. On a computer you still land on <strong>All projects</strong>, where the table fits.</p>
+      <p>Four counts across the top: photos this week and how that compares with last week, jobs touched this week, reports sent for approval that nobody has signed yet, and seats in use. Each one is a button that takes you where it came from.</p>
+      <p>Under them, <strong>Photos uploaded</strong> shows the last fortnight a day at a time, with the busiest day called out; hover a bar for the exact count. If nothing has come in for two weeks it says so and gives the date of the last one, rather than drawing an empty chart.</p>
+      <p><strong>Recently worked on</strong> lists the jobs by when a photo last landed on them; click one to open it. <strong>Latest uploads</strong> is the newest eight shots across every job — click one and it opens full size on the job it belongs to.</p>
+      <p><strong>Needs attention</strong> is the only part that asks anything of you: reports waiting on a client, open jobs that have gone quiet for two weeks, more people than seats, or video storage running out. When there is nothing wrong it says so rather than inventing something.</p>
+      <div class="note">Nothing here is a separate tally kept on the side — every figure is counted off the photos and reports themselves, so it cannot drift out of step with the work.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="seats">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Seats: who counts as a user<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>A seat is <strong>one person in your company who uses BuildLogger</strong> — you, the office, and every hand signing in on a crew phone. One rule, nothing to work out.</p>
+      <p><strong>Each tier is a monthly service fee plus a rate for everyone after the first</strong>, and the higher the tier, the cheaper each person gets. That discount is the whole reason to be on it.</p>
+      <table class="help-table">
+        <thead><tr><th>Tier</th><th>Service fee</th><th>Each person after the first</th><th>Cheapest from</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Crew</strong></td><td>$29 a month</td><td>$15</td><td>1 person</td></tr>
+          <tr><td><strong>Company</strong></td><td>$56 a month</td><td>$12</td><td>11 people</td></tr>
+          <tr><td><strong>Enterprise</strong></td><td>$128 a month</td><td>$9</td><td>26 people</td></tr>
+        </tbody>
+      </table>
+      <p>So six people is $104 a month on Crew, fifteen is $224 on Company, and thirty is $389 on Enterprise.</p>
+      <p><strong>You never pick a tier, and you can never be on the wrong one.</strong> We put you on whichever is cheapest for the people you have and move you the month that changes. At the handover the two tiers cost exactly the same — at ten people Crew and Company are both $164 — so growing into one never makes your bill jump, and the price per head only ever falls as you get bigger. There is no cap on any tier either, so nothing is ever refused because of where you sit on the list.</p>
+      <p><strong>A crew phone counts as a person, not a handset.</strong> Mike re-installing the app, moving to a new phone or signing in again next week is still Mike and still one seat. A name nobody has seen for <strong>30 days</strong> gives its seat back on its own, so the hand who worked two weeks in July is not still on your bill in October.</p>
+      <p>Subs you send a per-project upload link to are <strong>free</strong> — they are not your company, they have no account, and they can only send photos to the job you pointed them at.</p>
+      <p>Menu → <strong>Your Team</strong> is the one list: a line per person with their <strong>name, title, email and phone</strong>, what group they are in, and what a new job gives them. It replaced the separate Default Crew window — there is no second place to keep the same people up to date.</p>
+      <p>Type straight into the cells; each one saves when you move off it. <strong>+ Add someone</strong> adds a blank line and never stops offering, because there is no number of seats to run out of. An email address is optional — a crew hand can be just a name and a number — but it is what a sign-in is sent to, so a row without one shows <em>Needs an email</em> in the Sign-in column.</p>
+      <p>A crew phone that signs in before anybody wrote that person down appears on the same list, marked <em>Signed in on the crew code</em>, with <strong>Add details</strong> to give them a proper row. Somebody already on the list who then signs in on a phone is matched by name and does not take a second seat.</p>
+      <p>Nothing to buy and nobody to ask. <strong>+ Add someone</strong> on Your Team carries the price of the next person on the button — <strong>+ Add someone — $15/mo</strong> — and adding them is one click. The invoice follows. Take somebody off and it comes straight back down, prorated either way.</p>
+      <div class="note">The button sometimes quotes less than your tier's rate. That is the person who moves you onto the next tier: at ten people the next one costs $12, not $15, because adding them puts you on Company and the whole bill is recalculated at Company's rate. Nothing jumps — the two tiers meet at exactly the same number.</div>
+      <h4>What happens when somebody joins</h4>
+      <p>There is nothing to go over. Every person on the account is billed, so a hand who turns up on a Tuesday is working on the Tuesday and the invoice catches up — no cap, no grace period to run out, nobody switched off on a job site over paperwork.</p>
+      <p>What you do get is warning. The moment somebody new starts using the account, <strong>Billing</strong> and <strong>Your Team</strong> both say so — "2 people joined — your next invoice goes from $104 to $134 a month" — and you get an email saying the same thing before the invoice rather than after it. Take them off and the notice clears along with the charge.</p>
+      <p>If the new person also moved you onto a cheaper tier, the notice and the email say so. A trial pushes the date out to the end of the trial, so nothing is ever charged before your first invoice.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="subaccounts">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Giving a sub their own login<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>From <strong>26 people</strong> up, put the person in the <strong>Sub</strong> group on Your Team and the Sign-in column offers <strong>Give sub access</strong>: an outside contractor with their own email sign-in and standing, read-only access to the jobs they are on. A sub is never counted and never billed. Below 26 people you can still send subs a per-project upload link, which needs no account at all.</p>
+      <p>What they see is decided on the server, not in their browser: the jobs you chose and nothing else. No other projects, no contact book, no report templates, no deleted items. They cannot upload, edit, delete or send anything for approval — a sub account reads, and that is all.</p>
+      <p>On every other plan you can still give a sub a <strong>per-project upload link</strong>, which needs no account and lets them send photos in. The difference is standing access versus one job at a time.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="billing">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Changing plan, updating a card, or cancelling<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>All of it lives under menu → <strong>Billing</strong>. Your tier, what it costs and what it saves you are all there, and <strong>Manage billing</strong> opens the secure payment portal for replacing a card or downloading receipts.</p>
+      <p>Moving between tiers happens on its own as your headcount changes, takes effect straight away and is prorated, so you pay the difference for the rest of the month rather than a fresh full month.</p>
+      <p><strong>Cancelling</strong> is at the bottom of the same window: <strong>Cancel subscription</strong>. It asks you to confirm and names the date your use runs to — the end of the period you have already paid for — and that date is on the button itself, so there is no guessing what you are agreeing to. You are not charged again.</p>
+      <p>Until that date nothing changes at all: crews keep sending photos, reports keep going out, every feature stays on. After it, new photos and videos stop uploading. <strong>Nothing is deleted.</strong> Every photo, report and document already on the account stays there, and you can still open, download, print and export all of it.</p>
+      <p>Change your mind before the date and <strong>Restart subscription</strong> in the same place carries it on as though nothing happened. After the date, start a new subscription.</p>
+      <div class="note">Card details are handled entirely by our payment processor. BuildLogger never sees or stores a card number.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="support">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Getting hold of a person<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Menu → <strong>Help &amp; support</strong>, inside the app. The address is <a href="mailto:support@buildlog.app">support@buildlog.app</a> — it is on that window in plain text, with a button to copy it and a button that opens a message already addressed.</p>
+      <p>Tell us what you were doing and what happened instead. A screenshot helps more than anything else you can send.</p>
+      <p>That window also shows the account details that go out with the email — your name, the email on the account, the company, the plan, the version you are running and the size of your screen — with a button to copy them if you would rather write from somewhere else. Nothing from your photos, projects or reports is included, and you can see the whole list before you send it.</p>
+      <div class="note">If something is wrong with billing, say which plan you are on and roughly when it changed. That is usually enough to find it without any back and forth.</div>
+    </div>
+  </article>
+
+  <article class="qa" id="password">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Forgotten password<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Email us from the address on the account and we will reset it. Your crew is not affected in the meantime — they sign in with the access code, not your password, so photos keep flowing while you wait.</p>
+    </div>
+  </article>
+
+  <article class="qa" id="backups">
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Is my data backed up?<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <div class="qa-body" hidden>
+      <p>Yes, on both halves of the problem. Photos are stored on replicated cloud storage rather than on one machine. The database that says which photo belongs to which job is backed up nightly to separate storage, kept on a rolling schedule going back six months, and — the part that usually gets skipped — restored and booted on a schedule to prove the backups actually work.</p>
+      <p>None of which is a reason to skip your own export. Menu → <strong>Export Data (Backup)</strong>, once a quarter.</p>
+    </div>
+  </article>
+</section>
+
+<div id="empty" hidden>
+  <strong>Nothing matched that.</strong>
+  Try a different word, or just email us below — a real person reads it.
+</div>
+
+<section class="contact">
+  <h2>Still stuck?</h2>
+  <p>Email us and we will get back to you by the next business day. Tell us what job and what phone, and if a crew member is involved, their name — it saves a round trip.</p>
+  <a class="btn" id="mailBtn" href="mailto:support@buildlog.app?subject=BuildLogger%20support">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
+    Email support
+  </a>
+</section>
+
+<footer>
+  <span>BuildLogger — job site photo documentation</span>
+  <span><a href="/">Back to the app</a></span>
+</footer>
+</main>
+
+<script>
+'use strict';
+(function () {
+  // ── theme ────────────────────────────────────────────────────────────────
+  // Follows the system by default; an explicit choice is remembered. Wrapped
+  // because storage throws outright in some private-browsing modes, and a help
+  // page that white-screens is worse than one that forgets your preference.
+  var root = document.documentElement;
+  var label = document.getElementById('themeLabel');
+  function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+  var saved = load('bl-help-theme');
+  if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+  function isLight() {
+    var t = root.getAttribute('data-theme');
+    if (t) return t === 'light';
+    return window.matchMedia('(prefers-color-scheme: light)').matches;
+  }
+  function syncLabel() { label.textContent = isLight() ? 'Dark' : 'Light'; }
+  syncLabel();
+  document.getElementById('themeBtn').addEventListener('click', function () {
+    var next = isLight() ? 'dark' : 'light';
+    root.setAttribute('data-theme', next);
+    store('bl-help-theme', next);
+    syncLabel();
+  });
+
+  // ── accordion ────────────────────────────────────────────────────────────
+  var items = [].slice.call(document.querySelectorAll('.qa'));
+  items.forEach(function (qa) {
+    var btn = qa.querySelector('.qa-btn');
+    var body = qa.querySelector('.qa-body');
+    // Tie the two together for screen readers. Generated rather than authored
+    // so an id can never drift from the element it is meant to describe.
+    if (!body.id) body.id = qa.id + '-body';
+    btn.setAttribute('aria-controls', body.id);
+    btn.addEventListener('click', function () {
+      var open = btn.getAttribute('aria-expanded') === 'true';
+      btn.setAttribute('aria-expanded', String(!open));
+      body.hidden = open;
+      if (!open) history.replaceState(null, '', '#' + qa.id);
+    });
+  });
+
+  function openItem(id, focus) {
+    var qa = document.getElementById(id);
+    if (!qa || !qa.classList.contains('qa')) return false;
+    var btn = qa.querySelector('.qa-btn');
+    btn.setAttribute('aria-expanded', 'true');
+    qa.querySelector('.qa-body').hidden = false;
+    if (focus) { qa.scrollIntoView({ block: 'center' }); btn.focus(); }
+    return true;
+  }
+  // A link straight to an answer — what support replies will paste.
+  if (location.hash) openItem(location.hash.slice(1), true);
+  window.addEventListener('hashchange', function () { openItem(location.hash.slice(1), true); });
+
+  // ── search + audience filter ─────────────────────────────────────────────
+  var q = document.getElementById('q');
+  var empty = document.getElementById('empty');
+  var groups = [].slice.call(document.querySelectorAll('.group'));
+  var tabs = [].slice.call(document.querySelectorAll('.tab'));
+  var scope = 'all';
+
+  // Match on the question AND its answer, so searching a word that only
+  // appears in the body ("lien", "Safari", "prorated") still finds the entry.
+  items.forEach(function (qa) { qa._text = qa.textContent.toLowerCase(); });
+
+  function apply() {
+    var term = q.value.trim().toLowerCase();
+    var shown = 0;
+    groups.forEach(function (g) {
+      var inScope = scope === 'all' || g.dataset.scope === scope;
+      var visibleHere = 0;
+      [].slice.call(g.querySelectorAll('.qa')).forEach(function (qa) {
+        var hit = inScope && (!term || qa._text.indexOf(term) !== -1);
+        qa.hidden = !hit;
+        if (hit) { visibleHere++; shown++; }
+      });
+      g.hidden = visibleHere === 0;
+    });
+    empty.hidden = shown !== 0;
+
+    // Searching means you want the answer, not another thing to click.
+    if (term) {
+      items.forEach(function (qa) {
+        if (qa.hidden) return;
+        qa.querySelector('.qa-btn').setAttribute('aria-expanded', 'true');
+        qa.querySelector('.qa-body').hidden = false;
+      });
+    }
+  }
+
+  q.addEventListener('input', apply);
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      tabs.forEach(function (t) { t.setAttribute('aria-selected', String(t === tab)); });
+      scope = tab.dataset.scope;
+      apply();
+    });
+    // Arrow-key movement between tabs, which is what a tablist owes a
+    // keyboard user.
+    tab.addEventListener('keydown', function (e) {
+      var i = tabs.indexOf(tab), n = tabs.length;
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      var next = tabs[(i + (e.key === 'ArrowRight' ? 1 : n - 1)) % n];
+      next.focus(); next.click();
+    });
+  });
+
+  // ── support mail ─────────────────────────────────────────────────────────
+  // Pre-fill what we would otherwise have to ask for in a reply. Nothing here
+  // is private — it is the browser and screen, not the account.
+  var mail = document.getElementById('mailBtn');
+  var body = [
+    'What went wrong:', '', '',
+    '------------------------------',
+    'Helps us reproduce it:',
+    'Page: ' + location.href,
+    'Browser: ' + navigator.userAgent,
+    'Screen: ' + window.innerWidth + 'x' + window.innerHeight,
+  ].join('\n');
+  mail.href = 'mailto:support@buildlog.app?subject=' +
+    encodeURIComponent('BuildLogger support') + '&body=' + encodeURIComponent(body);
+})();
+</script>
+</body>
+</html>

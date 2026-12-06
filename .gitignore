@@ -1,0 +1,37 @@
+# Build Logger — owner app, crew app and server in one repository.
+# Each app folder also has its own .gitignore from Capacitor.
+
+# Dependencies (restored with `npm ci`)
+node_modules/
+
+# macOS
+.DS_Store
+
+# Secrets: real values live on Render. .env.example is the template.
+.env
+.env.*
+!.env.example
+
+# Server runtime data: the SQLite database, local photo store and the
+# generated admin credentials. Never commit these.
+buildlog-server/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Android build output and machine-specific settings
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+# Signing keys stay off git; keep a backup somewhere safe
+*.jks
+*.keystore
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate

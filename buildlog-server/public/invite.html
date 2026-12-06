@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Add Photos — BuildLogger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --font-display: 'Outfit', 'Segoe UI', system-ui, sans-serif;
+    --font-ui: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    --steel: #1a1f2e;
+    --concrete: #2d3347;
+    --rebar: #e8500a;
+    --amber: #f5a623;
+    --chalk: #f0ece4;
+    --fog: #8b8d96;
+    --highlight: #ff6b35;
+    --success: #4caf82;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: var(--steel); color: var(--chalk); font-family: var(--font-ui);
+    min-height: 100vh; padding: 0 0 env(safe-area-inset-bottom); line-height: 1.5;
+  }
+  .wrap { max-width: 620px; margin: 0 auto; padding: 0 18px 40px; }
+
+  header {
+    padding: 22px 18px 18px; border-bottom: 3px solid var(--rebar);
+    background: linear-gradient(135deg, var(--concrete) 0%, var(--steel) 100%);
+  }
+  .head-inner { max-width: 620px; margin: 0 auto; }
+  .logo { font-family: var(--font-display); font-size: 1.6rem; letter-spacing: 1px; }
+  .logo span { color: var(--rebar); }
+  .head-sub { font-size: 0.82rem; color: var(--fog); letter-spacing: 1px; text-transform: uppercase; margin-top: 2px; }
+
+  .job {
+    background: var(--concrete); border: 1px solid rgba(255,255,255,0.07);
+    border-left: 3px solid var(--rebar); padding: 16px 18px; margin-top: 22px;
+  }
+  .job-label { font-size: 0.75rem; letter-spacing: 1.2px; text-transform: uppercase; color: var(--fog); }
+  .job-name { font-family: var(--font-display); font-size: 1.35rem; margin-top: 3px; }
+  .job-phase { color: var(--amber); font-size: 0.98rem; margin-top: 2px; }
+  .job-meta { font-size: 0.85rem; color: var(--fog); margin-top: 8px; }
+
+  .intro { margin-top: 20px; font-size: 1rem; color: #cfcdc8; }
+
+  label.field { display: block; margin-top: 22px; }
+  .field-label { font-size: 0.78rem; letter-spacing: 1.2px; text-transform: uppercase; color: var(--fog); margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 13px 14px; font-size: 1rem; font-family: var(--font-ui);
+    background: rgba(0,0,0,0.25); color: var(--chalk);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--rebar); }
+
+  .pick-row { display: flex; gap: 10px; margin-top: 20px; }
+  .btn {
+    font-family: var(--font-ui); font-size: 1rem; font-weight: 600; letter-spacing: 0.3px;
+    border: none; border-radius: 4px; padding: 15px 16px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  .btn-pick { flex: 1; background: var(--concrete); color: var(--chalk); border: 1px solid rgba(255,255,255,0.14); }
+  .btn-pick:active { background: #383f57; }
+  .btn-send {
+    width: 100%; margin-top: 22px; background: var(--rebar); color: #fff;
+    padding: 17px; font-size: 1.05rem;
+  }
+  .btn-send:disabled { background: #4a4f60; color: var(--fog); cursor: default; }
+  .btn-ghost {
+    background: none; border: 1px solid rgba(255,255,255,0.18); color: var(--chalk);
+    padding: 12px 18px; margin-top: 16px;
+  }
+  input[type=file] { display: none; }
+
+  .count { margin-top: 18px; font-size: 0.9rem; color: var(--fog); letter-spacing: 0.4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 10px; }
+  .thumb { position: relative; aspect-ratio: 1; background: var(--concrete); overflow: hidden; border-radius: 3px; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb button {
+    position: absolute; top: 4px; right: 4px; width: 26px; height: 26px;
+    border-radius: 50%; border: none; background: rgba(0,0,0,0.66); color: #fff;
+    font-size: 0.95rem; line-height: 1; cursor: pointer;
+  }
+
+  .note { margin-top: 18px; font-size: 0.86rem; color: var(--fog); }
+  .msg { margin-top: 16px; padding: 13px 15px; border-radius: 4px; font-size: 0.95rem; }
+  .msg.err { background: rgba(232,80,10,0.12); border: 1px solid rgba(232,80,10,0.4); color: var(--highlight); }
+  .msg.ok  { background: rgba(76,175,130,0.12); border: 1px solid rgba(76,175,130,0.4); color: var(--success); }
+
+  .state { padding: 60px 0; text-align: center; }
+  .state-icon { font-size: 2.6rem; }
+  .state-title { font-family: var(--font-display); font-size: 1.5rem; margin-top: 12px; }
+  .state-sub { color: var(--fog); margin-top: 8px; font-size: 0.95rem; }
+
+  .bar { height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; margin-top: 16px; }
+  .bar-fill { height: 100%; width: 0; background: var(--rebar); transition: width 0.2s; }
+
+  /* ── Accessibility: WCAG 2.2 AA · Apple HIG · Material 3 ───────────────── */
+  :focus-visible { outline: 3px solid #7cc4ff; outline-offset: 2px; border-radius: 3px; }
+  input, select, textarea, button { font-size: 16px; }   /* HIG: stops iOS zoom-on-focus */
+  input, select, textarea { border-color: rgba(255,255,255,0.36); }  /* 1.4.11: 3.31:1 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important; transition-duration: 0.001ms !important;
+      animation-delay: 0ms !important; scroll-behavior: auto !important;
+    }
+  }
+  @supports (height: 100dvh) { body { min-height: 100dvh; } }
+  @media (forced-colors: active) { :focus-visible { outline: 3px solid Highlight; } }
+  .thumb button { min-width: 44px; min-height: 44px; }   /* HIG 44pt / Material 48dp */
+
+  /* ── Mobile shell polish ─────────────────────────────────────────────── */
+  @media (max-width: 768px) {
+    main { padding: 18px 18px 24px; }
+    h1 { font-size: clamp(1.35rem, 6vw, 1.7rem); line-height: 1.2; overflow-wrap: anywhere; }
+    .target, .job-line { overflow-wrap: anywhere; }
+    .btn { min-height: 50px; }
+    .grid { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; }
+    .sticky { padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px)); }
+  }
+  @media (max-width: 380px) { .grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+
+  /* ── Rounded corners, matching the app ─────────────────────────────── */
+  .btn { border-radius: 8px; }
+  input[type=text] { border-radius: 8px; }
+  .target { border-radius: 999px; }
+  .msg { border-radius: 10px; }
+  .thumb { border-radius: 10px; }
+  .thumb button { border-radius: 50%; }
+</style>
+</head>
+<body>
+<div id="a11yStatus" role="status" aria-live="polite" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap"></div>
+
+<header>
+  <div class="head-inner">
+    <div class="logo">Build<span>Logger</span></div>
+    <div class="head-sub">Job site photo upload</div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="loading" class="state">
+    <div class="state-title">Checking your link…</div>
+  </div>
+
+  <div id="dead" class="state" style="display:none">
+    <div class="state-icon">🔒</div>
+    <div class="state-title" id="deadTitle">This link isn't working</div>
+    <div class="state-sub" id="deadSub">Ask whoever sent it for a fresh one.</div>
+  </div>
+
+  <div id="app" style="display:none">
+    <div class="job">
+      <div class="job-label" id="jobCompany">Requested by</div>
+      <div class="job-name" id="jobProject"></div>
+      <div class="job-phase" id="jobPhase"></div>
+      <div class="job-meta" id="jobExpiry"></div>
+    </div>
+
+    <p class="intro">Pick your job site photos and send them. They go straight into the project — you don't need an account or an app.</p>
+
+    <label for="uploader" class="field">
+      <div class="field-label">Your name</div>
+      <input type="text" id="uploader" maxlength="60" placeholder="So they know who sent them">
+    </label>
+
+    <div class="pick-row">
+      <button class="btn btn-pick" onclick="document.getElementById('pickGallery').click()">🖼 Choose Photos</button>
+      <button class="btn btn-pick" onclick="document.getElementById('pickCamera').click()">📷 Take Photo</button>
+    </div>
+    <input type="file" id="pickGallery" accept="image/*" multiple aria-label="Choose photos from your gallery">
+    <input type="file" id="pickCamera" accept="image/*" capture="environment" aria-label="Take a photo with the camera">
+
+    <div class="count" id="count">No photos picked yet</div>
+    <div class="grid" id="grid"></div>
+
+    <div class="bar" id="bar" style="display:none"><div class="bar-fill" id="barFill"></div></div>
+    <div id="msg"></div>
+
+    <button class="btn btn-send" id="send" disabled onclick="send()">Send photos</button>
+    <div class="note">Large photos are shrunk on your phone before sending, so this works on mobile data.</div>
+  </div>
+
+  <div id="done" class="state" style="display:none">
+    <div class="state-icon">✓</div>
+    <div class="state-title" id="doneTitle">Photos sent</div>
+    <div class="state-sub" id="doneSub"></div>
+    <button class="btn btn-ghost" onclick="again()">Send more photos</button>
+  </div>
+</div>
+
+<script>
+const token = new URLSearchParams(location.search).get('t') || '';
+const MAX_EDGE = 1600;   // longest side after shrinking
+const QUALITY  = 0.82;
+const BATCH    = 40;
+let picked = [];         // { src, name, date, size, bytes }
+let info   = null;
+
+function el(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function fmtSize(b) { if (b < 1024) return b + ' B'; if (b < 1048576) return (b/1024).toFixed(1) + ' KB'; return (b/1048576).toFixed(1) + ' MB'; }
+
+function dead(title, sub) {
+  el('loading').style.display = 'none';
+  el('app').style.display = 'none';
+  if (title) el('deadTitle').textContent = title;
+  if (sub) el('deadSub').textContent = sub;
+  el('dead').style.display = '';
+}
+
+async function boot() {
+  if (!token) return dead("This link is incomplete", "It's missing its code — ask for the link to be sent again.");
+  let r;
+  try {
+    const res = await fetch('/api/invite/' + encodeURIComponent(token));
+    r = await res.json();
+    if (!res.ok) return dead('This link has expired', r.error || 'Ask whoever sent it for a fresh one.');
+  } catch (e) {
+    return dead("Can't reach the server", 'Check your connection and open the link again.');
+  }
+  info = r;
+  el('jobCompany').textContent = r.company ? 'Requested by ' + r.company : 'Photo request';
+  el('jobProject').textContent = r.projectName || 'Project';
+  el('jobPhase').textContent   = r.phaseName ? r.phaseName : 'Any phase';
+  if (r.expiresAt) {
+    el('jobExpiry').textContent = 'Link works until ' + new Date(r.expiresAt).toLocaleDateString(undefined, { month:'short', day:'numeric', year:'numeric' });
+  }
+  if (r.name) el('uploader').value = r.name;
+  el('loading').style.display = 'none';
+  el('app').style.display = '';
+}
+
+// Shrink on the phone: a modern camera file is 4–8 MB and nobody wants to send
+// that over mobile data. Long side capped, re-encoded as JPEG.
+function shrink(file) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        let { width: w, height: h } = img;
+        const scale = Math.min(1, MAX_EDGE / Math.max(w, h));
+        w = Math.round(w * scale); h = Math.round(h * scale);
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, w, h);
+        let src;
+        try { src = cv.toDataURL('image/jpeg', QUALITY); } catch (e) { return resolve(null); }
+        const bytes = Math.round((src.length - src.indexOf(',') - 1) * 0.75);
+        resolve({
+          src, bytes,
+          name: file.name || 'photo.jpg',
+          size: fmtSize(bytes),
+          date: new Date(file.lastModified || Date.now()).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }),
+        });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function add(files) {
+  const list = Array.from(files || []).filter(f => f.type.startsWith('image/'));
+  if (!list.length) return;
+  el('msg').innerHTML = '';
+  el('count').textContent = 'Preparing ' + list.length + ' photo' + (list.length !== 1 ? 's' : '') + '…';
+  for (const f of list) {
+    if (picked.length >= BATCH) {
+      el('msg').innerHTML = '<div class="msg err">' + BATCH + ' photos is the most you can send at once. Send these, then start another batch.</div>';
+      break;
+    }
+    const out = await shrink(f);
+    if (out) picked.push(out);
+  }
+  render();
+}
+
+function render() {
+  el('grid').innerHTML = picked.map((p, i) =>
+    '<div class="thumb"><img src="' + p.src + '" alt=""><button onclick="drop(' + i + ')" aria-label="Remove">✕</button></div>'
+  ).join('');
+  const total = picked.reduce((s, p) => s + p.bytes, 0);
+  el('count').textContent = picked.length
+    ? picked.length + ' photo' + (picked.length !== 1 ? 's' : '') + ' ready · ' + fmtSize(total)
+    : 'No photos picked yet';
+  el('send').disabled = !picked.length;
+  el('send').textContent = picked.length ? 'Send ' + picked.length + ' photo' + (picked.length !== 1 ? 's' : '') : 'Send photos';
+}
+
+function drop(i) { picked.splice(i, 1); render(); }
+
+async function send() {
+  if (!picked.length) return;
+  const btn = el('send');
+  btn.disabled = true; btn.textContent = 'Sending…';
+  el('bar').style.display = ''; el('barFill').style.width = '15%';
+  el('msg').innerHTML = '';
+
+  try {
+    const res = await fetch('/api/invite/' + encodeURIComponent(token) + '/photos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploader: el('uploader').value.trim(), photos: picked }),
+    });
+    el('barFill').style.width = '100%';
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Upload failed');
+    const n = body.received || picked.length;
+    picked = [];
+    el('app').style.display = 'none';
+    el('done').style.display = '';
+    el('doneSub').textContent = n + ' photo' + (n !== 1 ? 's' : '') + ' sent to ' +
+      (info && info.projectName ? info.projectName : 'the project') +
+      (info && info.phaseName ? ' · ' + info.phaseName : '') + '.';
+  } catch (e) {
+    el('msg').innerHTML = '<div class="msg err">' + esc(e.message || 'Upload failed') + ' — your photos are still here, try sending again.</div>';
+    btn.disabled = false;
+    render();
+  } finally {
+    setTimeout(() => { el('bar').style.display = 'none'; el('barFill').style.width = '0'; }, 600);
+  }
+}
+
+function again() {
+  el('done').style.display = 'none';
+  el('app').style.display = '';
+  render();
+}
+
+el('pickGallery').addEventListener('change', e => { add(e.target.files); e.target.value = ''; });
+el('pickCamera').addEventListener('change',  e => { add(e.target.files); e.target.value = ''; });
+
+boot();
+</script>
+</body>
+</html>

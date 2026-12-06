@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEBUG BUILDS ONLY (src/debug). Lets a development build reach a BuildLogger
+     server running on this Mac over plain HTTP: "localhost" through
+     `adb reverse tcp:3000 tcp:3000`, or 10.0.2.2, the emulator's address for
+     the host. Release builds never see this file and keep Android's default
+     of HTTPS only, which is what the deployed server on Render uses. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>
