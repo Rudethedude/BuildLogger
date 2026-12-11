@@ -2989,6 +2989,8 @@
   .login-logo span { color: var(--rebar-text); }
   .login-tagline { font-family: var(--font-ui); font-size: 0.83rem; color: var(--fog); letter-spacing: 0.9px; text-transform: uppercase; margin-bottom: 36px; }
   .login-error { font-family: var(--font-ui); font-size: 0.85rem; color: #e05050; background: rgba(220,50,50,0.1); border: 1px solid rgba(220,50,50,0.25); padding: 10px 14px; margin-bottom: 16px; display: none; }
+  /* The same box, saying something useful rather than something wrong. */
+  .login-error.is-note { color: var(--chalk); background: rgba(76,175,130,0.12); border-color: rgba(76,175,130,0.4); line-height: 1.45; }
   .login-demo-accounts { margin-top: 28px; border-top: 1px solid rgba(255,255,255,0.07); padding-top: 20px; }
   .login-signup-link {
     text-align: center; margin-top: 18px;
@@ -10536,6 +10538,7 @@ function openSignupModal() {
   document.getElementById('signupPasswordConfirm').value = '';
   document.getElementById('signupRole').value = 'gc';
   document.getElementById('signupError').style.display = 'none';
+  document.getElementById('signupError').classList.remove('is-note');
   document.getElementById('loginError').style.display = 'none';
   // reset any "show password" toggles back to hidden
   document.querySelectorAll('#signupModal .password-toggle').forEach(btn => {
@@ -10582,8 +10585,16 @@ function createAccount() {
 
   if (serverMode) {
     serverSignup(company, name, email, pass)
-      .then(() => closeSignupModal())
-      .catch(e => { errEl.textContent = e.message || 'Could not create account'; errEl.style.display = 'block'; });
+      .then(r => {
+        if (!r || !r.invited) { closeSignupModal(); return; }
+        // Already on a team: the way in is the link sent to this address.
+        errEl.classList.add('is-note');
+        errEl.textContent = r.emailed
+          ? `You've already been added to a team on BuildLogger. We've emailed a link to ${email} — open it to set your password and you'll see the projects you were given.`
+          : `You've already been added to a team on BuildLogger. Ask the person who added you for your sign-in link — opening it lets you set your password and see the projects you were given.`;
+        errEl.style.display = 'block';
+      })
+      .catch(e => { errEl.classList.remove('is-note'); errEl.textContent = e.message || 'Could not create account'; errEl.style.display = 'block'; });
     return;
   }
 
@@ -12942,10 +12953,15 @@ async function serverLogin() {
   }
 }
 
+// Returns { invited, emailed } instead of signing in when the address is
+// already on someone's team: the server emails that person their join link,
+// which is what puts them in the owner's projects (see /api/signup).
 async function serverSignup(company, name, email, password) {
   const r = await api('/api/signup', { method: 'POST', body: JSON.stringify({ company, name, email, password }) });
+  if (r.invited) return r;
   setAuthToken(r.token);
   await serverEnterApp(r.user);
+  return r;
 }
 
 function serverLogout() {

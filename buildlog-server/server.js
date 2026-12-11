@@ -543,7 +543,7 @@ function maybeAutoSnapshot(accountId, data) {
 // ── Public API ───────────────────────────────────────────────────────────────
 app.get('/api/ping', (req, res) => res.json({ ok: true, app: 'buildlog-server' }));
 
-app.post('/api/signup', (req, res) => {
+app.post('/api/signup', async (req, res) => {
   const { company, name, email, password } = req.body || {};
   if (!name || !email || !password) return res.status(400).json({ error: 'Name, email, and password are required' });
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
@@ -551,6 +551,39 @@ app.post('/api/signup', (req, res) => {
   if (db.prepare(`SELECT id FROM accounts WHERE email=?`).get(emailNorm)) {
     return res.status(409).json({ error: 'An account with that email already exists' });
   }
+
+  // Someone an owner has already put on their team. Making them a company of
+  // their own would strand them outside the projects they were given, so they
+  // join that team instead — but only through the invitation link, emailed to
+  // the address itself. Sign-up proves nothing about who owns an address, and
+  // granting access on a matching email alone would let anyone who guessed
+  // it in first. Nothing is created here and no token is returned.
+  const onTeam = db.prepare(`SELECT * FROM members WHERE email=? AND disabled=0 ORDER BY id`).all(emailNorm);
+  if (onTeam.some(m => m.pass_hash)) {
+    return res.status(409).json({ error: 'You already have a sign-in on a team with that email — use Sign In instead' });
+  }
+  const pending = onTeam[0];
+  if (pending) {
+    const owner = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(pending.account_id);
+    if (owner) {
+      let token = pending.invite_token;
+      // One email a minute at most, however often the form is sent.
+      const recent = pending.invited_at && (Date.now() - Date.parse(pending.invited_at)) < 60000;
+      if (!token) {
+        token = crypto.randomBytes(24).toString('base64url');
+        db.prepare(`UPDATE members SET invite_token=?, invited_at=? WHERE id=?`).run(token, now(), pending.id);
+      } else if (!recent) {
+        db.prepare(`UPDATE members SET invited_at=? WHERE id=?`).run(now(), pending.id);
+      }
+      const emailed = (token !== pending.invite_token || !recent)
+        ? await sendJoinEmail(emailNorm, pending.name || String(name).trim(), `${PUBLIC_URL}/join/${token}`,
+                              owner.company, pending.role)
+        : !!getMailer();
+      console.log(`Sign-up by invited ${emailNorm} → join link for account ${owner.id}${emailed ? ' emailed' : ' (no email set up)'}`);
+      return res.json({ invited: true, emailed });
+    }
+  }
+
   // TRIAL_DAYS=0 means no trial at all, which has to read as "no trial end
   // date", not "the trial ended a millisecond ago".
   const trialEnds = TRIAL_DAYS > 0
