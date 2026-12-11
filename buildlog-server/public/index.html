@@ -8073,6 +8073,316 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
   .ld-topnav a.ld-nav-login { min-height: 44px; display: inline-flex; align-items: center; }
 }
 </style>
+<style id="phone-tidy">
+/* ═══════════════════════════════════════════════════════════════════════════
+   PHONES: NOTHING SCROLLS SIDEWAYS
+   On a 390px screen the status filters, the phase row, the path and the
+   project table all ran past the right edge and had to be dragged across.
+   Here each one is reshaped to fit the width instead:
+     · the path is a single "‹ one level up" link (the title names where you are)
+     · the tabs share the row evenly, with short labels where they need them
+     · a row of filter pills becomes one dropdown (fsPickHTML)
+     · each project in the table becomes a card (.lib-cards)
+     · the photo drop zone is just its two buttons — there is nothing to drop
+       on a phone
+   The desktop layout is untouched. Loaded last so it wins at equal specificity.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.fs-pick, .fs-tab-short, .photo-hold-hint, .fs-pill-select { display: none; }
+
+/* Upload is the one header icon in the accent colour: it is what the page is for. */
+.fs-tool.fs-tool-primary { background: var(--rebar); border-color: var(--rebar); color: var(--on-rebar); }
+.fs-tool.fs-tool-primary:hover { filter: brightness(1.08); }
+/* Five actions on a photo row: download, share, move, rename, delete. */
+.lib-th-act4.lib-th-act5, .lib-td-act3.lib-td-act5 { width: 176px; max-width: 176px; }
+/* "Move" is a phase picker dressed as an icon: the real <select> sits over it
+   invisibly, so a tap or click opens the browser's own list of phases. */
+.lib-row-move { position: relative; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.lib-row-move select {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  opacity: 0; border: 0; cursor: pointer; font-size: 16px;
+  -webkit-appearance: none; appearance: none;
+}
+.lib-row-move:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+@media (max-width: 768px) {
+  /* ── Path ─────────────────────────────────────────────────────────────── */
+  .fs-crumbs { overflow: hidden; }
+  .fs-crumbs.has-up > :not(.up) { display: none; }
+  .fs-crumbs.has-up > .fs-crumb.up {
+    display: inline-flex; align-items: center; gap: 5px;
+    max-width: 100%; padding: 6px 8px 6px 4px;
+    font-size: 0.9rem; color: var(--chalk);
+  }
+  .fs-crumbs.has-up > .fs-crumb.up::before {
+    content: ''; flex: 0 0 auto; width: 8px; height: 8px;
+    border-left: 2px solid var(--rebar-text); border-bottom: 2px solid var(--rebar-text);
+    transform: rotate(45deg); margin: 0 2px 0 4px;
+  }
+
+  /* ── Tabs ─────────────────────────────────────────────────────────────── */
+  .fs-tabs { overflow: visible; gap: 0; }
+  .fs-tab {
+    flex: 1 1 0; min-width: 0; justify-content: center; gap: 5px;
+    padding: 10px 4px 11px; font-size: 0.86rem;
+  }
+  .fs-tab-long { display: none; }
+  .fs-tab-short { display: inline; }
+  .fs-tab-count { padding: 1px 6px; font-size: 0.7rem; }
+  .fs-tabs-wrap::after { display: none; }
+
+  /* ── Filter pills → one dropdown ──────────────────────────────────────── */
+  .fs-pills-wrap { display: none; }
+  .lib-pane.lib-center::before { display: none; }   /* the pills' "more →" arrow */
+  .fs-pick { display: flex; align-items: stretch; gap: 8px; margin-top: 12px; }
+  .fs-pick-btn {
+    position: relative; flex: 1 1 auto; min-width: 0;
+    display: flex; align-items: center; gap: 9px;
+    min-height: 44px; padding: 0 14px;
+    border: 1px solid var(--line); border-radius: var(--r-box, 10px);
+    background: var(--lift-1); color: var(--chalk);
+    font-family: var(--font-ui); font-size: 0.95rem; font-weight: 600;
+    cursor: pointer;
+  }
+  .fs-pick-btn:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .fs-pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fs-pick-btn .fs-pill-count { font-weight: 500; }
+  .fs-pick-chev { flex: 0 0 auto; width: 18px; height: 18px; margin-left: auto; color: var(--muted); }
+  /* The real control: invisible, covering the button, so a tap opens the
+     phone's own picker. 16px stops iOS zooming the page when it opens. */
+  .fs-pick-select {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    opacity: 0; border: 0; font-size: 16px; cursor: pointer;
+    -webkit-appearance: none; appearance: none;
+  }
+  .fs-pick-more {
+    flex: 0 0 44px; min-height: 44px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: var(--r-box, 10px);
+    background: var(--lift-1); color: var(--muted); cursor: pointer;
+  }
+  .fs-pick-more svg { width: 18px; height: 18px; }
+  .fs-pick .fs-pill-add {
+    flex: 0 0 auto; max-width: none; min-height: 44px;
+    padding: 0 14px; border-radius: var(--r-box, 10px);
+  }
+
+  /* ── Project cards ────────────────────────────────────────────────────────
+     Line 1: name, edit, delete.  Line 2: job number · client.
+     Line 3: address.  Line 4: status, photos, phases, start date.
+     Hidden columns simply leave their line out. */
+  .lib-table.lib-cards { display: block; width: 100%; min-width: 0; }
+  .lib-table.lib-cards thead { display: none; }
+  .lib-table.lib-cards tbody { display: block; }
+  .lib-table.lib-cards tr:not([data-pid]):not([data-idx]):not(.lib-folder-row) { display: block; }
+  .lib-table.lib-cards tr[data-pid] {
+    display: flex; flex-wrap: wrap; align-items: center;
+    column-gap: 10px; row-gap: 4px;
+    padding: 13px 8px 13px 16px; min-height: 0;
+    border-bottom: 1px solid var(--line); cursor: pointer;
+  }
+  .lib-table.lib-cards tr[data-pid]:active { background: var(--lift-1); }
+  .lib-table.lib-cards tr[data-pid] > td {
+    display: block; position: static; order: 5;
+    width: auto; max-width: none; min-width: 0; height: auto;
+    padding: 0; border: 0; background: none;
+    font-size: 0.84rem; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="name"] {
+    order: 0; flex: 1 1 calc(100% - 96px);
+    font-family: var(--font-ui); font-size: 1rem; font-weight: 600;
+    color: var(--chalk); white-space: normal; line-height: 1.3;
+  }
+  .lib-table.lib-cards tr[data-pid] > td.lib-td-act {
+    order: 1; flex: 0 0 auto; width: auto; max-width: none;
+    display: flex; gap: 2px; overflow: visible;
+  }
+  .lib-table.lib-cards .lib-row-del { min-height: 38px; min-width: 38px; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="siteId"] { order: 2; flex: 0 0 auto; font-size: 0.8rem; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="client"] { order: 3; flex: 1 1 auto; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="siteId"]:not([data-empty]) ~ td[data-col="client"]::before {
+    content: '·'; margin-right: 10px; color: var(--fog);
+  }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="address"] { order: 4; flex: 1 1 100%; }
+  /* A zero-height full-width item: the status line always starts on a line of
+     its own, whichever of the lines above it a project has filled in. */
+  .lib-table.lib-cards tr[data-pid]::after {
+    content: ''; order: 4; flex: 0 0 100%; height: 0; margin: 0 0 -4px;
+    display: block; position: static; border: 0; background: none;
+  }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="status"] { order: 5; flex: 0 0 auto; overflow: visible; margin-top: 4px; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="photos"],
+  .lib-table.lib-cards tr[data-pid] > td[data-col="phases"],
+  .lib-table.lib-cards tr[data-pid] > td[data-col="startDate"],
+  .lib-table.lib-cards tr[data-pid] > td[data-col="createdAt"] { order: 6; flex: 0 0 auto; margin-top: 4px; text-align: left; }
+  .lib-table.lib-cards tr[data-pid] > td[data-unit]::after { content: ' ' attr(data-unit); }
+  /* A blank job number, client or address would only show a dash on a card. */
+  .lib-table.lib-cards tr[data-pid] > td[data-empty] { display: none; }
+  /* One date is enough on a card: the start date, or when it was added. */
+  .lib-table.lib-cards tr[data-pid] > td[data-col="startDate"] ~ td[data-col="createdAt"] { display: none; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="startDate"]::before { content: 'Started '; }
+  .lib-table.lib-cards tr[data-pid] > td[data-col="createdAt"]::before { content: 'Added '; }
+  .lib-table.lib-cards .lib-status-chip { min-height: 30px; padding: 3px 10px 3px 0; margin: 0; font-size: 0.8rem; }
+  .lib-table.lib-cards tr.lib-folder-row {
+    display: flex; align-items: center; padding: 6px 8px 6px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .lib-table.lib-cards tr.lib-folder-row > td { display: block; padding: 0; border: 0; }
+  .lib-table.lib-cards tr.lib-folder-row > td:first-child { flex: 1 1 auto; min-width: 0; }
+
+  /* ── Photo cards ──────────────────────────────────────────────────────────
+     Line 1: select, file name, download / rename / delete.
+     Line 2: phase (on "All") · date · size.  Line 3: the note, if any. */
+  .lib-table.lib-cards tr[data-idx] {
+    display: flex; flex-wrap: wrap; align-items: center;
+    column-gap: 8px; row-gap: 2px;
+    padding: 8px 4px 10px 8px; min-height: 0;
+    border-bottom: 1px solid var(--line); cursor: pointer;
+  }
+  .lib-table.lib-cards tr[data-idx] > td {
+    display: block; position: static; order: 4;
+    width: auto; max-width: none; min-width: 0; height: auto;
+    padding: 0; border: 0; background: none;
+    font-size: 0.82rem; color: var(--muted); text-align: left;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="pick"] { order: 0; flex: 0 0 auto; overflow: visible; }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="name"] {
+    order: 1; flex: 1 1 0; font-size: 0.95rem; font-weight: 500; color: var(--chalk);
+  }
+  .lib-table.lib-cards tr[data-idx] > td.lib-td-act {
+    order: 2; flex: 0 0 auto; width: auto; max-width: none;
+    display: flex; gap: 0; overflow: visible;
+  }
+  .lib-table.lib-cards tr[data-idx]::after {
+    content: ''; order: 3; flex: 0 0 100%; height: 0;
+    display: block; position: static; border: 0; background: none;
+  }
+  /* the details line up under the name, not under the select circle */
+  .lib-table.lib-cards tr[data-idx] > td[data-col="phase"],
+  .lib-table.lib-cards tr[data-idx] > td[data-col="date"],
+  .lib-table.lib-cards tr[data-idx] > td[data-col="size"] { display: block; flex: 0 1 auto; }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="phase"] { padding-left: var(--pick-w, 52px); }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="phase"][data-empty] + td + td[data-col="date"] { padding-left: var(--pick-w, 52px); }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="date"]:not([data-empty]) ~ td[data-col="size"]::before,
+  .lib-table.lib-cards tr[data-idx] > td[data-col="phase"]:not([data-empty]) ~ td[data-col="date"]::before {
+    content: '·'; margin-right: 8px; color: var(--fog);
+  }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="note"] {
+    order: 5; flex: 1 1 100%; padding-left: var(--pick-w, 52px);
+    white-space: normal; color: var(--chalk); font-size: 0.84rem;
+  }
+  .lib-table.lib-cards tr[data-idx] > td[data-empty] { display: none; }
+  .lib-table.lib-cards tr[data-idx] .lib-row-del { min-height: 38px; min-width: 36px; }
+
+  .fs-pick .fs-pill-select {
+    display: inline-flex; align-items: center; flex: 0 0 auto; max-width: none;
+    min-height: 44px; padding: 0 14px; border-radius: var(--r-box, 10px);
+    font-weight: 600;
+  }
+  body.photo-selecting .fs-pick .fs-pill-select { display: none; }   /* ✕ in the bar ends it */
+  /* Holding a thumbnail: iOS starts its own image drag / "Save Image" menu on
+     a held <img> and takes the touch away, so the hold never reached the app.
+     The picture lets the touch through to its tile instead. */
+  #photoGrid .photo-tile img, #libPhotoBody img {
+    -webkit-touch-callout: none; -webkit-user-drag: none; user-select: none;
+    pointer-events: none;
+  }
+  .photo-hold-hint {
+    display: block; margin: 8px 12px 0; text-align: center;
+    font-family: var(--font-ui); font-size: 0.8rem; color: var(--muted);
+  }
+  /* "Select" in the hint is a working shortcut to the Select button. */
+  .photo-hint-select {
+    background: none; border: 0; padding: 0; margin: 0;
+    font: inherit; font-weight: 700; color: var(--rebar-text);
+    text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+  }
+  .photo-hold-hint .hint-selecting { display: none; }
+  body.photo-selecting .photo-hold-hint .hint-idle { display: none; }
+  body.photo-selecting .photo-hold-hint .hint-selecting { display: inline; }
+  /* ── Photos: tap to preview, long press to select ─────────────────────────
+     The select circles only appear once a long press has started selecting
+     (body.photo-selecting), so a tap on a photo is never mistaken for one. */
+  body:not(.photo-selecting) #libPhotoBody td[data-col="pick"],
+  body:not(.photo-selecting) #photoGrid .photo-card-check { display: none; }
+  #libPhotoBody tr[data-idx], #photoGrid .photo-tile[data-idx] {
+    -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  }
+  /* Line 1 is the name alone; the details and the five icons share line 2. */
+  .lib-table.lib-cards tr[data-idx] > td[data-col="name"] { flex: 1 1 calc(100% - 60px); }
+  .lib-table.lib-cards tr[data-idx] > td.lib-td-act { order: 6; margin-left: auto; }
+  .lib-table.lib-cards tr[data-idx] > td[data-col="note"] { order: 7; }
+  body:not(.photo-selecting) .lib-table.lib-cards tr[data-idx] > td[data-col="phase"],
+  body:not(.photo-selecting) .lib-table.lib-cards tr[data-idx] > td[data-col="phase"][data-empty] + td + td[data-col="date"],
+  body:not(.photo-selecting) .lib-table.lib-cards tr[data-idx] > td[data-col="note"] { padding-left: 0; }
+  body:not(.photo-selecting) .lib-table.lib-cards tr[data-idx] { padding-left: 16px; }
+  .lib-table.lib-cards tr[data-idx] .lib-row-del { min-width: 34px; width: 34px; }
+  .lib-table.lib-cards tr[data-idx] .lib-row-del svg { width: 18px; height: 18px; }
+
+  /* ── The selection bar: one slim row of icons, not a box ─────────────────
+     ✕  3 selected                     [move] [download] [share] [delete] */
+  body .bulk-toolbar.visible {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
+    padding: 6px 8px; border-radius: 999px;
+    grid-template-columns: none;
+  }
+  body .bulk-toolbar .bulk-close {
+    position: static; order: -1; flex: 0 0 40px; width: 40px; height: 40px;
+  }
+  body .bulk-toolbar .bulk-count {
+    flex: 1 1 auto; min-width: 0; padding: 0 4px; grid-column: auto;
+    font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis;
+  }
+  body .bulk-toolbar .bulk-btn {
+    flex: 0 0 44px; width: 44px; min-height: 44px; padding: 0;
+    font-size: 0; gap: 0; border-radius: 999px;
+  }
+  body .bulk-toolbar .bulk-btn svg { width: 20px; height: 20px; }
+  body .bulk-toolbar .bulk-btn:last-child { display: none; }   /* Cancel — ✕ does that */
+  body .bulk-toolbar .bulk-move-select {
+    flex: 0 0 44px; width: 44px; min-height: 44px; padding: 0;
+    grid-column: auto; border-radius: 999px; color: transparent; font-size: 16px;
+    background: var(--lift-1) center / 20px 20px no-repeat
+      url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e8500a' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z'/%3E%3Cpath d='M9 14h6'/%3E%3Cpath d='m13 11 3 3-3 3'/%3E%3C/svg%3E");
+    -webkit-appearance: none; appearance: none;
+  }
+
+  /* ── Typing in a pop-up: up above the keyboard (see body.kb-typing) ─────── */
+  body.kb-typing .modal-overlay.open {
+    top: var(--vv-top, 0px); bottom: auto; height: var(--vv-h, 100%);
+    align-items: flex-start;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  body.kb-typing .modal-overlay.open > * {
+    max-height: calc(var(--vv-h, 100vh) - env(safe-area-inset-top, 0px));
+    overflow-y: auto; -webkit-overflow-scrolling: touch;
+    border-radius: 0 0 var(--r-modal, 14px) var(--r-modal, 14px);
+  }
+  /* the photo preview: a smaller picture, with the name box right under it */
+  body.kb-typing .lightbox {
+    top: var(--vv-top, 0px); bottom: auto; height: var(--vv-h, 100%);
+    justify-content: flex-start;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 44px);
+  }
+  body.kb-typing .lightbox #lightboxImg,
+  body.kb-typing .lightbox #lightboxVideo { max-height: 26vh; }
+  body.kb-typing .lightbox .lightbox-arrow { display: none; }
+  /* the status menu's name box (its phone sheet is pinned with !important) */
+  body.kb-typing .stm, body.kb-typing .stm.stm-sheet {
+    position: fixed;
+    top: calc(var(--vv-top, 0px) + env(safe-area-inset-top, 0px) + 8px) !important;
+    bottom: auto !important; left: 8px !important; right: 8px !important; width: auto;
+    max-height: calc(var(--vv-h, 100vh) - 16px); overflow-y: auto;
+    transform: none;
+  }
+
+  /* ── Photo drop zone: just Take Photo and Gallery ─────────────────────── */
+  .lib-drop { gap: 8px; padding: 8px; margin: 10px 10px 4px; border-style: solid; }
+  .lib-drop-icon, .lib-drop-text { display: none; }
+  .lib-drop-cam { flex: 1 1 0; justify-content: center; min-height: 44px; font-size: 0.92rem; }
+}
+</style>
 </head>
 <body>
 
@@ -16296,7 +16606,7 @@ function renderReportsPage() {
       onclick: `switchReportsTab('reports')` },
     { key: 'templates', label: 'Templates', count: REPORT_STYLE_PRESETS.length,
       selected: tab === 'templates', onclick: `switchReportsTab('templates')` },
-    { key: 'custom', label: 'Custom templates', count: reportTemplates.length,
+    { key: 'custom', label: 'Custom templates', short: 'Custom', count: reportTemplates.length,
       selected: tab === 'custom', onclick: `switchReportsTab('custom')` },
   ]);
 
@@ -18975,7 +19285,17 @@ function handleCaptureClick(e) {
   if (selectedIndices.size > 0) clearSelection();
 }
 
+// "Select" on a phone: taps choose photos instead of opening them, even with
+// nothing chosen yet, until ✕ (clearSelection) or a change of phase ends it.
+// The same as starting with a long press, for anyone who would not think to hold.
+let photoSelectMode = false;
+function startPhotoSelect() {
+  photoSelectMode = true;
+  refreshSelectionDOM();
+}
+
 function clearSelection() {
+  photoSelectMode = false;
   selectedIndices.clear();
   selectionPhaseId = null;
   lastClickedIdx   = null;
@@ -18998,12 +19318,16 @@ function updateBulkToolbar() {
   const bar = document.getElementById('bulkToolbar');
   const cnt = document.getElementById('bulkCount');
   if (!bar) return;
-  if (selectedIndices.size > 0) {
+  const selecting = selectedIndices.size > 0 || photoSelectMode;
+  if (selecting) {
     bar.classList.add('visible');
     cnt.textContent = selectedIndices.size;
   } else {
     bar.classList.remove('visible');
   }
+  // On a phone the select circles only show while selecting, which a long
+  // press or the Select button starts.
+  document.body.classList.toggle('photo-selecting', selecting);
   setTimeout(syncSelectionChrome, 0);
 }
 
@@ -19054,11 +19378,33 @@ function fillBulkMoveOptions() {
   const cur = getCurrentPhase();
   sel.innerHTML = '<option value="">Move to\u2026</option>' +
     p.phases.filter(ph => !cur || ph.id !== cur.id)
-      .map(ph => `<option value="${escHtml(ph.id)}">${escHtml(ph.name)}</option>`).join('');
+      .map(ph => `<option value="${escHtml(ph.id)}">${escHtml(ph.name)}</option>`).join('') +
+    (isOwner() ? '<option value="__new__">+ New phase\u2026</option>' : '');
   sel.disabled = sel.options.length < 2;
 }
 
+// The move pickers' last choice: name a phase that does not exist yet, and
+// the selected photos go straight into it. An existing name is reused.
+async function moveSelectionToNewPhase() {
+  const p = proj(); if (!p || !selectedIndices.size) return;
+  const n = selectedIndices.size;
+  const raw = await blPrompt('Phase name', {
+    title: `Move ${n} photo${n !== 1 ? 's' : ''} to a new phase`,
+    placeholder: 'e.g. Framing', okLabel: 'Create and move',
+  });
+  const name = String(raw || '').trim();
+  if (!name) return;
+  let dst = p.phases.find(x => (x.name || '').toLowerCase() === name.toLowerCase());
+  if (!dst) {
+    dst = { id: 'ph-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
+            name, status: 'active', startDate: '', photos: [] };
+    p.phases.push(dst);
+  }
+  bulkMoveToPhase(dst.id);
+}
+
 function bulkMoveToPhase(phaseId) {
+  if (phaseId === '__new__') { moveSelectionToNewPhase(); return; }
   if (!phaseId || !selectedIndices.size) return;
   const p = proj(); if (!p) return;
   const src = p.phases.find(ph => ph.id === selectionPhaseId) || getCurrentPhase();
@@ -19151,10 +19497,13 @@ function bulkDownload() {
   });
 }
 
-function bulkShare() {
+async function bulkShare() {
   if (!selectedIndices.size) return;
   const ph = getCurrentPhase(); if (!ph) return;
   const p = proj();
+  const items = Array.from(selectedIndices).sort((a, b) => a - b)
+    .map(i => ({ img: ph.photos[i], project: p, phase: ph })).filter(x => x.img);
+  if (await sharePhotoFiles(items, `${p ? p.name + ' — ' : ''}${ph.name}`)) return;
   const names = Array.from(selectedIndices).sort((a,b) => a-b).map(i => ph.photos[i]?.name).filter(Boolean);
   const text = `${names.length} photo${names.length!==1?'s':''} from ${p?.name || ''} — ${ph.name}:\n${names.join('\n')}`;
   if (navigator.clipboard) {
@@ -21023,6 +21372,15 @@ function setLibClient(c) {
   renderProjectsPage();
 }
 
+// The project table is a stack of cards on a phone (see .lib-cards), and a
+// card is opened by tapping it — the way every phone list works. Editing,
+// deleting and changing status each have their own button on the card. On a
+// desktop a click still selects and a double-click opens.
+function libPhone() { return !!(window.matchMedia && window.matchMedia('(max-width: 768px)').matches); }
+function libRowTap(id) {
+  if (libPhone()) openProject(id); else selectLibProject(id);
+}
+
 function selectLibProject(id) {
   libSelProjId = id;
   if (typeof projSelected !== 'undefined') {
@@ -21131,25 +21489,27 @@ function renderProjectsLibrary(container, list) {
     return `<tr data-pid="${p.id}" tabindex="0" role="row"
       class="${p.id === libSelProjId ? 'lib-row-current' : ''}"
       aria-selected="false"
-      onclick="if(!libModifierClickProject(event,'${p.id}'))selectLibProject('${p.id}')"
+      onclick="if(!libModifierClickProject(event,'${p.id}'))libRowTap('${p.id}')"
       ondblclick="openProject('${p.id}')"
       onkeydown="libRowKey(event,'${p.id}')">
       ${libColumns.filter(c => c.on).map(c => {
+        // data-col lets a phone lay the row out as a card (see .lib-cards).
         switch (c.key) {
-          case 'siteId':  return `<td class="lib-td-accent">${escHtml(p.siteId || '—')}</td>`;
-          case 'name':    return `<td title="${escHtml(p.name)}">${escHtml(p.name)}</td>`;
-          case 'client':  return `<td class="lib-td-dim" title="${escHtml(p.client || '')}">${escHtml(p.client || '—')}</td>`;
-          case 'address': return `<td class="lib-td-dim" title="${escHtml(p.address || '')}">${escHtml(p.address || '—')}</td>`;
-          case 'phases':  return `<td class="lib-td-num">${p.phases.length}</td>`;
-          case 'photos':  return `<td class="lib-td-num">${shots}</td>`;
+          case 'siteId':  return `<td class="lib-td-accent" data-col="siteId"${p.siteId ? '' : ' data-empty'}>${escHtml(p.siteId || '—')}</td>`;
+          case 'name':    return `<td data-col="name" title="${escHtml(p.name)}">${escHtml(p.name)}</td>`;
+          case 'client':  return `<td class="lib-td-dim" data-col="client"${p.client ? '' : ' data-empty'} title="${escHtml(p.client || '')}">${escHtml(p.client || '—')}</td>`;
+          case 'address': return `<td class="lib-td-dim" data-col="address"${p.address ? '' : ' data-empty'} title="${escHtml(p.address || '')}">${escHtml(p.address || '—')}</td>`;
+          case 'phases':  return `<td class="lib-td-num" data-col="phases" data-unit="${p.phases.length === 1 ? 'phase' : 'phases'}">${p.phases.length}</td>`;
+          case 'photos':  return `<td class="lib-td-num" data-col="photos" data-unit="${shots === 1 ? 'photo' : 'photos'}">${shots}</td>`;
           // The status cell is a button: it opens the same menu the filter
           // pill does, with this project's own "move it to…" list on top.
-          case 'status':  return `<td><button type="button" class="lib-status-chip"
+          case 'status':  return `<td data-col="status"><button type="button" class="lib-status-chip"
               aria-haspopup="menu" title="Change or rename this status"
               onclick="openStatusMenu('${p.status || ''}',this,'${p.id}',event)"
               >${libStatusDot(p.status)}${escHtml(libStatusName(p.status))}</button></td>`;
-          case 'startDate': return `<td class="lib-td-dim">${escHtml(fmtDate(p.startDate) || '—')}</td>`;
-          case 'createdAt': return `<td class="lib-td-dim">${escHtml(fmtDate(p.createdAt) || '—')}</td>`;
+          case 'startDate': return p.startDate || !libPhone()
+            ? `<td class="lib-td-dim" data-col="startDate">${escHtml(fmtDate(p.startDate) || '—')}</td>` : '';
+          case 'createdAt': return `<td class="lib-td-dim" data-col="createdAt">${escHtml(fmtDate(p.createdAt) || '—')}</td>`;
           default: return '';
         }
       }).join('')}
@@ -21239,7 +21599,7 @@ function renderProjectsLibrary(container, list) {
         })}
         <div class="lib-scroll">
           ${(rows.length || subFolders.length) ? `
-          <table class="lib-table" id="libProjTable" role="grid" aria-multiselectable="false" aria-label="Projects">
+          <table class="lib-table lib-cards" id="libProjTable" role="grid" aria-multiselectable="false" aria-label="Projects">
             <thead><tr>
               ${libColumns.filter(c => c.on).map(c => th(escHtml(c.label), c.sort)).join('')}
               <th scope="col" class="lib-th-act lib-th-act2">
@@ -21522,23 +21882,36 @@ function renderPhotosLibrary(ph, allPhases) {
         onclick="${allPhases ? `switchPhase('${owner.id}')` : `if(!libModifierClickPhoto(event,${i}))selectLibPhoto(${i})`}"
         ondblclick="openLightbox('${owner.id}',${i})"
         onkeydown="libPhotoRowKey(event,'${owner.id}',${i})">
-      <td class="lib-td-pick">
+      <td class="lib-td-pick" data-col="pick">
         <button type="button" class="lib-pick" aria-pressed="false"
                 title="Select ${escHtml(img.name)}"
                 aria-label="Select ${escHtml(img.name)}"
                 onpointerdown="event.stopPropagation()"
                 onclick="libPhotoCheck(event,${i})"></button>
       </td>
-      <td title="${escHtml(img.name)}">${escHtml(img.name)}</td>
-      <td class="lib-td-dim lib-col-optional">${escHtml(owner.name)}</td>
-      <td class="lib-td-note" title="${escHtml(img.note || '')}">${img.note
+      <td data-col="name" title="${escHtml(img.name)}">${escHtml(img.name)}</td>
+      <td class="lib-td-dim lib-col-optional" data-col="phase"${allPhases ? '' : ' data-empty'}>${escHtml(owner.name)}</td>
+      <td class="lib-td-note" data-col="note"${img.note ? '' : ' data-empty'} title="${escHtml(img.note || '')}">${img.note
           ? escHtml(img.note) : '<span class="lib-td-dim">—</span>'}</td>
-      <td class="lib-td-dim lib-col-optional">${escHtml(img.date || '—')}</td>
-      <td class="lib-td-num">${escHtml(img.size || fmtSize(img.bytes || 0))}</td>
-      <td class="lib-td-act lib-td-act3">
+      <td class="lib-td-dim lib-col-optional" data-col="date"${img.date ? '' : ' data-empty'}>${escHtml(img.date || '—')}</td>
+      <td class="lib-td-num" data-col="size">${escHtml(img.size || fmtSize(img.bytes || 0))}</td>
+      <td class="lib-td-act lib-td-act3 lib-td-act5">
         <button type="button" class="lib-row-del lib-row-download"
             aria-label="Download ${escHtml(img.name)}" title="Download photo"
             onclick="event.stopPropagation();libDownloadPhoto('${owner.id}',${i})">${ICON_DOWNLOAD}</button>
+        <button type="button" class="lib-row-del lib-row-share"
+            aria-label="Share ${escHtml(img.name)}" title="Share photo"
+            onclick="event.stopPropagation();libSharePhoto('${owner.id}',${i})">${ICON_SHARE}</button>
+        ${p.phases.length > 1 || isOwner() ? `<label class="lib-row-del lib-row-move" title="Move to another phase"
+            onclick="event.stopPropagation()">${ICON_MOVE}
+          <select aria-label="Move ${escHtml(img.name)} to another phase"
+                  onchange="libMovePhoto('${owner.id}',${i},this.value); this.selectedIndex = 0;">
+            <option value="" selected disabled>Move to…</option>
+            ${p.phases.filter(x => x.id !== owner.id).map(x =>
+              `<option value="${escHtml(x.id)}">${escHtml(x.name)}</option>`).join('')}
+            ${isOwner() ? `<option value="__new__">+ New phase…</option>` : ''}
+          </select>
+        </label>` : ''}
         <button type="button" class="lib-row-del lib-row-edit"
             aria-label="Rename ${escHtml(img.name)}" title="Rename photo"
             onclick="event.stopPropagation();libEditPhoto('${owner.id}',${i})">${ICON_EDIT}</button>
@@ -21564,24 +21937,33 @@ function renderPhotosLibrary(ph, allPhases) {
             ph ? { label: p.name, onclick: `switchPhase('__all__')` } : { label: p.name },
             ...(ph ? [{ label: ph.name }] : []),
           ],
-          title: ph ? ph.name : (allPhases ? 'All photos' : p.name),
+          // On "All" the job's name is the title, so it is never off screen.
+          title: ph ? ph.name : p.name,
           tabs: wsTabsHTML(),
-          sub: `${shown} photo${shown !== 1 ? 's' : ''} \u00b7 ${fmtSize(shownBytes)}`,
+          sub: `${allPhases ? 'All phases \u00b7 ' : ''}${shown} photo${shown !== 1 ? 's' : ''} \u00b7 ${fmtSize(shownBytes)}`,
           gear: ph ? `openNamingModal('${ph.id}')` : '',
           gearLabel: 'Naming scheme',
-          actions: [
+          // Upload, new phase, share and report are small icons beside the
+          // view switch rather than a row of full-size buttons, which took two
+          // lines of a phone screen before a single photo was showing.
+          actions: '',
+          tools: `${[
             ph && canUpload(ph)
-              ? `<button type="button" class="fs-act primary"
-                         onclick="document.getElementById('libFi-${ph.id}').click()">${ICON_UPLOAD} Upload</button>` : '',
+              ? `<button type="button" class="fs-tool fs-tool-primary"
+                         onclick="document.getElementById('libFi-${ph.id}').click()"
+                         title="Upload photos to ${escHtml(ph.name)}" aria-label="Upload photos to ${escHtml(ph.name)}">${ICON_UPLOAD}</button>` : '',
             isOwner()
-              ? `<button type="button" class="fs-act" onclick="openPhaseModal()">+ New phase</button>` : '',
+              ? `<button type="button" class="fs-tool" onclick="openPhaseModal()"
+                         title="New phase" aria-label="New phase">${ICON_FOLDER_PLUS}</button>` : '',
             ph
-              ? `<button type="button" class="fs-act" onclick="openPhaseAccessModal('${ph.id}')">${ICON_SHARE} Share</button>` : '',
+              ? `<button type="button" class="fs-tool" onclick="openPhaseAccessModal('${ph.id}')"
+                         title="Share ${escHtml(ph.name)}" aria-label="Share ${escHtml(ph.name)}">${ICON_SHARE}</button>` : '',
             ph
-              ? `<button type="button" class="fs-act" onclick="openPhaseReport('${ph.id}')"
-                         title="Build a printable report for ${escHtml(ph.name)}">${ICON_PRINT} Report</button>` : '',
-          ].filter(Boolean).join(''),
-          tools: `${photoViewToggleHTML()}
+              ? `<button type="button" class="fs-tool" onclick="openPhaseReport('${ph.id}')"
+                         title="Build a printable report for ${escHtml(ph.name)}"
+                         aria-label="Report for ${escHtml(ph.name)}">${ICON_PRINT}</button>` : '',
+          ].join('')}
+                  ${photoViewToggleHTML()}
                   <button type="button" class="fs-tool" onclick="downloadAllProjectPhotos()"
                           title="Download every photo in ${escHtml(p.name)}"
                           aria-label="Download every photo in this project"
@@ -21599,14 +21981,23 @@ function renderPhotosLibrary(ph, allPhases) {
                 drop: x.id,
                 onclick: `switchPhase('${x.id}')`,
               }))),
-            isOwner() ? `<button type="button" class="fs-pill fs-pill-add"
+            (ph && shots.length ? `<button type="button" class="fs-pill fs-pill-select"
+                                 onclick="startPhotoSelect()"
+                                 title="Choose several photos">Select</button>` : '') +
+            (isOwner() ? `<button type="button" class="fs-pill fs-pill-add"
                                  onclick="openPhaseModal()"
-                                 title="Add a phase to ${escHtml(p.name)}">+ Phase</button>` : ''),
+                                 title="Add a phase to ${escHtml(p.name)}">+ Phase</button>` : '')),
         })}
         ${(!ph && !allPhases) ? `<div class="lib-empty" style="padding:28px 20px">
           <strong style="display:block;color:var(--chalk);font-family:var(--font-display);font-size:1.1rem;margin-bottom:6px">No phases yet</strong>
           ${escHtml(p.name)} has no phases, so there is nowhere to file photos.
           Add one with <strong>+ New phase</strong> above.
+        </div>` : ''}
+        ${ph && shots.length ? `
+        <div class="photo-hold-hint">
+          <span class="hint-idle">Tap <button type="button" class="photo-hint-select"
+            onclick="startPhotoSelect()">Select</button> to pick several photos to move, share or delete</span>
+          <span class="hint-selecting">Tap photos to choose them, then use the bar below</span>
         </div>` : ''}
         ${!allPhases && ph && canUpload(ph) ? `
         <div class="lib-drop" id="libDz-${ph.id}"
@@ -21634,7 +22025,7 @@ function renderPhotosLibrary(ph, allPhases) {
                thing making this wider than a phone, and the message centred
                itself in that hidden width. -->
           <div class="lib-empty">${allPhases ? 'No photos in this project yet.' : 'No photos in this phase yet.'}</div>
-          <table class="lib-table" id="libPhotoTable" hidden aria-hidden="true">
+          <table class="lib-table lib-cards" id="libPhotoTable" hidden aria-hidden="true">
             <tbody id="libPhotoBody"></tbody>
           </table>` : ''}
           ${(ph || allPhases) && shots.length && photoLayout === 'grid'
@@ -21642,10 +22033,10 @@ function renderPhotosLibrary(ph, allPhases) {
           ${(ph || allPhases) && shots.length && photoLayout === 'grid' ? `
           <!-- The table still exists, empty, because the selection code and the
                keyboard handlers address rows by id. Hidden, it costs nothing. -->
-          <table class="lib-table" id="libPhotoTable" hidden aria-hidden="true">
+          <table class="lib-table lib-cards" id="libPhotoTable" hidden aria-hidden="true">
             <tbody id="libPhotoBody"></tbody>
           </table>` : ''}
-          ${(ph || allPhases) && shots.length && photoLayout === 'list' ? `<table class="lib-table" id="libPhotoTable" role="grid" aria-multiselectable="false" aria-label="Photos in this phase">
+          ${(ph || allPhases) && shots.length && photoLayout === 'list' ? `<table class="lib-table lib-cards" id="libPhotoTable" role="grid" aria-multiselectable="false" aria-label="Photos in this phase">
             <thead><tr>
               <th scope="col" class="lib-th-pick"><span class="sr-only">Select</span></th>
               <th scope="col"><span class="lib-th-btn">Filename</span></th>
@@ -21653,7 +22044,7 @@ function renderPhotosLibrary(ph, allPhases) {
               <th scope="col"><span class="lib-th-btn">Note</span></th>
               <th scope="col" class="lib-col-optional"><span class="lib-th-btn">Date</span></th>
               <th scope="col"><span class="lib-th-btn">Size</span></th>
-              <th scope="col" class="lib-th-act lib-th-act4">
+              <th scope="col" class="lib-th-act lib-th-act4 lib-th-act5">
                 ${ph ? `
                 <span class="lib-head-actions">
                   <button type="button" class="lib-col-edit" onclick="downloadPhasePhotos('${ph.id}')"
@@ -21763,6 +22154,68 @@ async function libDownloadPhoto(phaseId, idx) {
   const ph = p.phases.find(x => x.id === phaseId);
   const img = ph && ph.photos[idx];
   if (!(await libDownloadOne(img, null, { project: p, phase: ph }))) blToast('That photo has no image data');
+}
+
+// Hands the pictures themselves to the phone's share sheet (Messages, Mail,
+// AirDrop, Drive…). In the iOS and Android apps that is the app's own
+// PhotoShare plugin (PhotoSharePlugin.swift / .java), because Android's web
+// view cannot share files at all; on the website it is the browser's Web
+// Share. Where neither exists the photos are downloaded instead, so the
+// button always does something useful. Returns false only if nothing could be read.
+// (blobToBase64 is the upload queue's: raw base64, no "data:" prefix.)
+async function sharePhotoFiles(items, title) {
+  const files = [];
+  for (const { img, project, phase } of items) {
+    if (!img || isVideoRec(img)) continue;
+    let src = await photoSrc(img);
+    if (!src) continue;
+    if (stampExports) {
+      const stamped = await stampImageSrc(src, stampLines(img, project, phase));
+      if (stamped) src = stamped;
+    }
+    try {
+      const blob = await (await fetch(src)).blob();
+      files.push(new File([blob], img.name || 'photo.jpg', { type: blob.type || 'image/jpeg' }));
+    } catch (e) {}
+  }
+  if (!files.length) return false;
+  const native = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()
+    && window.Capacitor.Plugins && window.Capacitor.Plugins.PhotoShare;
+  if (native) {
+    try {
+      const payload = await Promise.all(files.map(async f =>
+        ({ name: f.name, type: f.type, data: await blobToBase64(f) })));
+      await native.share({ title: title || 'Photos', files: payload });
+      return true;
+    } catch (e) { /* fall through to the browser's own routes */ }
+  }
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files, title }); }
+    catch (e) { /* the share sheet was closed — nothing to do */ }
+    return true;
+  }
+  items.forEach(({ img, project, phase }, n) =>
+    setTimeout(() => libDownloadOne(img, null, { project, phase }), n * 220));
+  blToast(files.length > 1 ? `Sharing isn't available here, so the ${files.length} photos were downloaded`
+                           : `Sharing isn't available here, so the photo was downloaded`);
+  return true;
+}
+
+async function libSharePhoto(phaseId, idx) {
+  const p = proj(); if (!p) return;
+  const ph = p.phases.find(x => x.id === phaseId);
+  const img = ph && ph.photos[idx];
+  if (!(await sharePhotoFiles([{ img, project: p, phase: ph }], img && img.name)))
+    blToast('That photo has no image data');
+}
+
+// The row's move picker: the same move the selection bar does, for one photo.
+function libMovePhoto(phaseId, idx, toPhaseId) {
+  if (!toPhaseId) return;
+  selectedIndices.clear();
+  selectedIndices.add(idx);
+  selectionPhaseId = phaseId;
+  bulkMoveToPhase(toPhaseId);
 }
 
 function downloadPhasePhotos(phaseId) {
@@ -22063,6 +22516,8 @@ function libTreeHead(idSuffix) {
 
 const ICON_SEARCH_SM = `<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6.8" cy="6.8" r="4.2"/><line x1="10" y1="10" x2="14" y2="14"/></svg>`;
 const ICON_FOLDER_PLUS = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
+// A photo leaving one folder for another: used for "move to phase".
+const ICON_MOVE = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z"/><path d="M9 14h6"/><path d="m13 11 3 3-3 3"/></svg>`;
 const ICON_DOTS = `<svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>`;
 
 // Typing in the box filters both folders and projects. With three hundred jobs
@@ -22113,7 +22568,8 @@ const ICON_FOLDER_SUB = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none"
 // The row of views belonging to whatever the header is about. Same shape as
 // fsPillsHTML, different job: a tab changes what you are looking at, a pill
 // narrows what is already on screen.
-//   items: { key, label, count, selected, onclick, data }
+//   items: { key, label, short, count, selected, onclick, data }
+//   short — what the tab says on a phone, where every tab shares one row
 function fsTabsHTML(label, items, attrs) {
   return `<div class="fs-tabs-wrap">
     <div class="fs-tabs" role="tablist" aria-label="${escHtml(label)}"${attrs || ''}>
@@ -22121,10 +22577,13 @@ function fsTabsHTML(label, items, attrs) {
         <button type="button" class="fs-tab" role="tab"
                 ${it.id ? `id="${escHtml(it.id)}"` : ''}
                 ${it.data ? `data-ws="${escHtml(it.data)}"` : ''}
+                ${it.short ? `aria-label="${escHtml(it.label)}"` : ''}
                 data-tab-key="${escHtml(it.key)}"
                 aria-selected="${it.selected ? 'true' : 'false'}"
                 onclick="${it.onclick}">
-          ${escHtml(it.label)}${it.count != null
+          ${it.short
+            ? `<span class="fs-tab-long">${escHtml(it.label)}</span><span class="fs-tab-short" aria-hidden="true">${escHtml(it.short)}</span>`
+            : escHtml(it.label)}${it.count != null
             ? `<span class="fs-tab-count">${it.count}</span>` : ''}
         </button>`).join('')}
     </div>
@@ -22148,7 +22607,7 @@ function wsTabsHTML() {
       onclick: `switchWorkspace('list')` },
     { key: 'reports', data: 'reports', label: 'Reports', count: n('reports'),
       selected: detailWorkspace === 'reports', onclick: `switchWorkspace('reports')` },
-    { key: 'docs',   data: 'docs',   label: 'Documents', count: n('docs'),
+    { key: 'docs',   data: 'docs',   label: 'Documents', short: 'Docs', count: n('docs'),
       selected: detailWorkspace === 'docs', onclick: `switchWorkspace('docs')` },
   ], ' id="detailWsTabs"');
 }
@@ -22160,13 +22619,16 @@ function fsHeaderHTML(opts) {
     <div class="fs-crumbs-row">
     <button type="button" class="fs-folders-btn" onclick="toggleFolderDrawer()"
             aria-label="Show folders">&#9776; <span>Folders</span></button>
-    <nav class="fs-crumbs" aria-label="Location">
+    <!-- On a phone the title below already names where you are, so the path
+         shrinks to a single "‹ one level up" link (the step marked .up). -->
+    <nav class="fs-crumbs${crumbs.length > 1 && crumbs[crumbs.length - 2].onclick ? ' has-up' : ''}" aria-label="Location">
       ${crumbs.map((c, i) => {
         const last = i === crumbs.length - 1;
+        const up = i === crumbs.length - 2;
         return (i ? `<span class="fs-crumb-sep" aria-hidden="true">/</span>` : '') +
           (last || !c.onclick
             ? `<span class="fs-crumb current" aria-current="page">${escHtml(c.label)}</span>`
-            : `<button type="button" class="fs-crumb" onclick="${c.onclick}">${escHtml(c.label)}</button>`);
+            : `<button type="button" class="fs-crumb${up ? ' up' : ''}" onclick="${c.onclick}">${escHtml(c.label)}</button>`);
       }).join('')}
     </nav>
     </div>
@@ -22228,7 +22690,44 @@ function fsPillsHTML(label, items, trailing) {
                 aria-label="Rename or recolour ${escHtml(it.label)}">&#9662;</button></span>` : ''}`).join('')}
       ${trailing || ''}
     </div>
+  </div>${fsPickHTML(label, items, trailing)}`;
+}
+
+// ── The same choices as one dropdown, on phones ─────────────────────────────
+// A row of pills that runs past the edge of a phone hides most of its choices
+// behind a sideways scroll. On a phone the row becomes one button that names
+// the current choice and its count; tapping it opens the phone's own picker
+// (a native <select> sits invisibly over the button). The trailing "+" action
+// and the selected status's rename menu sit beside it. CSS shows one or the
+// other, so both are always rendered.
+function fsPickHTML(label, items, trailing) {
+  if (!items.length) return '';
+  const sel = items.find(it => it.selected) || items[0];
+  const esc = v => String(v).replace(/'/g, "\\'");
+  return `<div class="fs-pick">
+    <label class="fs-pick-btn">
+      ${sel.dot ? `<span class="fs-pill-dot" style="background:${sel.dot}"></span>` : ''}
+      <span class="fs-pick-label">${escHtml(sel.label)}</span>
+      ${sel.count != null ? `<span class="fs-pill-count">${sel.count}</span>` : ''}
+      <svg class="fs-pick-chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+      <select class="fs-pick-select" aria-label="${escHtml(label)}" onchange="fsPick(this)">
+        ${items.map(it => `<option value="${escHtml(it.key)}" data-run="${escHtml(it.onclick)}"
+                  ${it === sel ? 'selected' : ''}>${escHtml(it.label)}${it.count != null ? ` (${it.count})` : ''}</option>`).join('')}
+      </select>
+    </label>
+    ${sel.menu ? `<button type="button" class="fs-pick-more"
+            onclick="openStatusMenu('${esc(sel.menu)}',this,null,event)" aria-haspopup="menu"
+            title="Rename or recolour ${escHtml(sel.label)}"
+            aria-label="Rename or recolour ${escHtml(sel.label)}">${ICON_DOTS}</button>` : ''}
+    ${trailing || ''}
   </div>`;
+}
+
+// Runs the chosen option's action — the same code its pill would have run.
+function fsPick(select) {
+  const opt = select.options[select.selectedIndex];
+  if (opt && opt.dataset.run) new Function(opt.dataset.run).call(select);
 }
 
 // ── The folder drawer, on phones ────────────────────────────────────────────
@@ -24030,7 +24529,7 @@ function libModifierClickPhoto(e, idx) {
     } else {
       const i = Number(tr.dataset.idx);
       selectedIndices.has(i) ? selectedIndices.delete(i) : selectedIndices.add(i);
-      selectionPhaseId = activePhaseId;
+      selectionPhaseId = tr.dataset.phid || activePhaseId;
       libSelPhotoIdx = i;
       refreshSelectionDOM();
     }
@@ -24079,9 +24578,27 @@ function libModifierClickPhoto(e, idx) {
     }
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;        // desktop paths
     if (lastPointer !== 'touch' && lastPointer !== 'pen') return;
-    if (onAControl(e.target) || isBrowsingAllPhases(tr)) return;
+    if (onAControl(e.target)) return;
+    if (isBrowsingAllPhases(tr)) {
+      e.stopPropagation(); e.preventDefault();
+      openLightbox(tr.dataset.phid, Number(tr.dataset.idx));
+      return;
+    }
 
     const size = selectionSize(tr);
+    // A photo with nothing selected: a tap opens the preview. Selecting
+    // starts with a long press or the Select button, and from then on taps
+    // add and remove.
+    if (!tr.dataset.pid && size === 0 && !photoSelectMode) {
+      e.stopPropagation(); e.preventDefault();
+      openLightbox(tr.dataset.phid || activePhaseId, Number(tr.dataset.idx));
+      return;
+    }
+    if (!tr.dataset.pid && (size > 0 || photoSelectMode)) {
+      e.stopPropagation(); e.preventDefault();
+      toggleRow(tr);          // after a long press, taking out the last one ends selecting
+      return;
+    }
     if (size > 0) {
       e.stopPropagation(); e.preventDefault();
       const on = tr.dataset.pid
@@ -24099,6 +24616,45 @@ function libModifierClickPhoto(e, idx) {
       selectOnly(tr);
     }
   }, true);
+})();
+
+// ── Typing on a phone: keep the box above the keyboard ─────────────────────
+// Pop-ups on a phone sit at the bottom of the screen, which is exactly where
+// the keyboard opens — renaming a photo, a project, a folder or a status meant
+// typing blind. iOS slides the keyboard over the page rather than shrinking it,
+// and Android only shrinks it on some versions, so this does not rely on
+// either: while someone is typing in a pop-up it moves to the top of what is
+// visible (body.kb-typing) and is limited to the visible height, which the
+// visual viewport reports as --vv-top / --vv-h wherever it can.
+(function () {
+  const vv = window.visualViewport;
+  const FIELD = 'input:not([type=checkbox]):not([type=radio]):not([type=file])' +
+                ':not([type=button]):not([type=submit]):not([type=range]), textarea, [contenteditable="true"]';
+  const POPUP = '.modal-overlay, .lightbox, .stm';
+  const root = document.documentElement;
+  function sync() {
+    if (!vv) return;
+    root.style.setProperty('--vv-top', vv.offsetTop + 'px');
+    root.style.setProperty('--vv-h', vv.height + 'px');
+  }
+  document.addEventListener('focusin', e => {
+    const el = e.target;
+    if (!el || !el.matches || !el.matches(FIELD) || !el.closest(POPUP)) return;
+    if (!(window.matchMedia && window.matchMedia('(max-width: 768px)').matches)) return;
+    sync();
+    document.body.classList.add('kb-typing');
+    // once the keyboard has finished opening, make sure the field itself shows
+    setTimeout(() => { sync(); try { el.scrollIntoView({ block: 'nearest' }); } catch (err) {} }, 350);
+  });
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      const a = document.activeElement;
+      if (!(a && a.matches && a.matches(FIELD) && a.closest(POPUP))) {
+        document.body.classList.remove('kb-typing');
+      }
+    }, 120);
+  });
+  if (vv) { vv.addEventListener('resize', sync); vv.addEventListener('scroll', sync); }
 })();
 
 // One place that puts both tables back to nothing selected.

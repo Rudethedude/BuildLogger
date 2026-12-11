@@ -65,3 +65,9 @@ App screens and behaviour live in the shared page, never in native code.
 - Camera: iOS has camera + microphone usage strings; Android declares the
   camera intents in `<queries>`; Android "Take Photo" asks for photos only.
 - iOS uses the UIScene life cycle (`SceneDelegate.swift` + Info.plist manifest).
+- Photo sharing: a local `PhotoShare` plugin on both platforms (`PhotoSharePlugin.java`
+  registered in `MainActivity.java`; `PhotoSharePlugin.swift` registered in
+  `MainViewController.swift`, which Main.storyboard uses). The page sends base64
+  files and the native share sheet opens; Android's WebView cannot share files itself.
+- Keyboard: Capacitor 8 pads the Android app for the keyboard; on phones the page
+  also lifts pop-ups above it while typing (`body.kb-typing`).

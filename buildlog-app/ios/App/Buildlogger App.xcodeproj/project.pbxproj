@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		200168D130C66D5E00759479 /* PhotoSharePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200168D030C66D5E00759479 /* PhotoSharePlugin.swift */; };
+		200168D330C66D6000759479 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200168D230C66D6000759479 /* MainViewController.swift */; };
 		20CC74FA30C3983F001114C5 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20CC74F930C3983F001114C5 /* SceneDelegate.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
@@ -19,7 +21,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		20CC74F930C3983F001114C5 /* SceneDelegate.swift */ = {isa = PBXFileReference; path = SceneDelegate.swift; sourceTree = "<group>"; };
+		200168D030C66D5E00759479 /* PhotoSharePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSharePlugin.swift; sourceTree = "<group>"; };
+		200168D230C66D6000759479 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
+		20CC74F930C3983F001114C5 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* Buildlogger App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Buildlogger App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -73,6 +77,8 @@
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
 				20CC74F930C3983F001114C5 /* SceneDelegate.swift */,
+				200168D030C66D5E00759479 /* PhotoSharePlugin.swift */,
+				200168D230C66D6000759479 /* MainViewController.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -159,7 +165,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				200168D130C66D5E00759479 /* PhotoSharePlugin.swift in Sources */,
 				20CC74FA30C3983F001114C5 /* SceneDelegate.swift in Sources */,
+				200168D330C66D6000759479 /* MainViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
