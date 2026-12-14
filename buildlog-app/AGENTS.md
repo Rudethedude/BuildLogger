@@ -2,6 +2,9 @@
 
 One product, five deliverables, ONE source page. Keep them identical.
 
+**Before any work, `git pull` and read `AGENT-SYNC.md` at the repo root** (shared
+log for the Xcode, Android Studio and PC sessions). Add a line to it when you finish.
+
 | Where | What |
 |---|---|
 | `../buildlog-server/public/index.html` | **The source** of the owner app. Also the website. |
