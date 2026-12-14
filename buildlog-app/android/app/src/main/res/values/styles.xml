@@ -19,7 +19,12 @@
     </style>
 
 
+    <!-- Launch screen. Android 12+ draws its own: the app icon (BL) on
+         windowSplashScreenBackground, so that is the brand's dark blue rather
+         than the default white. Older versions show @drawable/splash, which
+         is BL on the same blue (generated to match the iOS launch screen). -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">@color/appBackground</item>
     </style>
 </resources>

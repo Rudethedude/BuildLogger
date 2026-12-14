@@ -28,6 +28,8 @@
 	<string>Take photos and videos of the job site to add to your projects.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record sound with job site videos.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Stamp each photo with where it was taken. Photos still save if you decline.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to sign in to BuildLogger without typing your password.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -2585,6 +2585,12 @@ app.post('/api/shares/:token/revoke', auth, fullOnly, (req, res) => {
 });
 
 // ── What the person with the link can do ────────────────────────────────────
+// The policy pages the App Store and Google Play listings link to, at short
+// addresses. The files are plain pages in public/; the apps open these in the
+// phone's browser (openLegalPage in index.html).
+app.get('/privacy', (req, res) => res.sendFile(path.join(__dirname, 'public', 'privacy.html')));
+app.get('/terms', (req, res) => res.sendFile(path.join(__dirname, 'public', 'terms.html')));
+
 app.get('/r/:token', (req, res) => {
   // The document on this page was written by someone else's account. The
   // scrub on the way in removes anything executable; this makes sure that
@@ -3026,19 +3032,62 @@ app.get('/api/admin/accounts/:id/export', auth, fullOnly, adminOnly, (req, res) 
   res.json({ exportedAt: now(), app: 'BuildLog', account: publicUser(acct), ...(state ? JSON.parse(state.data) : {}) });
 });
 
+// Everything an account owns, gone: its subscription, its photos and files,
+// and every row that points at it. Foreign keys are enforced, so the rows go
+// child-first and the account last — the old admin delete missed members and
+// share links, which made any account with a team impossible to remove. The
+// subscription is cancelled outright, not at period end: nobody is left to use
+// what they would be paying for.
+const ACCOUNT_TABLES = ['sessions', 'snapshots', 'states', 'blobs', 'shares',
+  'invite_uploads', 'invites', 'field_devices', 'members'];
+async function purgeAccount(id) {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
+  if (!a) return false;
+  if (stripeReady() && a.stripe_sub_id) {
+    try { await stripe.subscriptions.cancel(a.stripe_sub_id); }
+    catch (e) { console.warn(`Stripe cancel on delete failed for account ${id}:`, e.message); }
+  }
+  await blobStore.delAccount(id);
+  db.exec('BEGIN');
+  try {
+    for (const t of ACCOUNT_TABLES) db.prepare(`DELETE FROM ${t} WHERE account_id=?`).run(id);
+    db.prepare(`DELETE FROM accounts WHERE id=?`).run(id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return true;
+}
+
 app.delete('/api/admin/accounts/:id', auth, fullOnly, adminOnly, async (req, res) => {
   const id = Number(req.params.id);
   if (id === req.account.id) return res.status(400).json({ error: "You can't delete your own admin account" });
-  db.prepare(`DELETE FROM sessions WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM snapshots WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM states WHERE account_id=?`).run(id);
-  await blobStore.delAccount(id);
-  db.prepare(`DELETE FROM blobs WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM field_devices WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM invite_uploads WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM invites WHERE account_id=?`).run(id);
-  db.prepare(`DELETE FROM accounts WHERE id=?`).run(id);
+  await purgeAccount(id);
   res.json({ ok: true });
+});
+
+// Deleting your own account from inside the app, which the App Store and
+// Google Play both require of any app you can sign up in. The password is
+// asked again so a phone left unlocked can't be used to wipe a company.
+//   owner  → the whole company account and everything in it
+//   member → only their own sign-in; the owner's projects are not theirs
+app.post('/api/account/delete', auth, fullOnly, async (req, res) => {
+  const password = String((req.body || {}).password || '');
+  if (req.member) {
+    if (!req.member.pass_hash || !bcrypt.compareSync(password, req.member.pass_hash)) {
+      return res.status(401).json({ error: 'That password is not right' });
+    }
+    db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(req.member.id);
+    db.prepare(`DELETE FROM members WHERE id=?`).run(req.member.id);
+    console.log(`Member ${req.member.id} deleted their own sign-in on account ${req.account.id}`);
+    return res.json({ ok: true, deleted: 'member' });
+  }
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  if (a.role === 'admin') return res.status(400).json({ error: "The admin account can't be deleted from the app" });
+  if (!bcrypt.compareSync(password, a.pass_hash)) {
+    return res.status(401).json({ error: 'That password is not right' });
+  }
+  await purgeAccount(a.id);
+  console.log(`Account ${a.id} deleted by its owner`);
+  res.json({ ok: true, deleted: 'account' });
 });
 
 // Once a day, tell owners whose headcount has moved what their next invoice

@@ -52,5 +52,10 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Photos are stamped with where they were taken (the page asks through
+         navigator.geolocation). Optional: photos still save if it's declined.
+         Matches the iOS NSLocationWhenInUseUsageDescription. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 </manifest>

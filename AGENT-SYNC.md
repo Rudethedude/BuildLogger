@@ -92,3 +92,15 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   `BUILDLOG_SERVER_URL` empty (no Render deploy), demo accounts on sign-in,
   no in-app account deletion, no privacy/terms pages, no iOS team / Android
   release signing, Capacitor launch screens, no release builds (AAB/IPA).
+- 2026-12-13 · Mac/Xcode · store prep: demo accounts hidden unless local-only
+  (`html.local-only`); in-app account deletion (Security → Delete my account,
+  `POST /api/account/delete`; owner = whole account via `purgeAccount`, which
+  admin delete now uses too and which also clears members/shares and cancels
+  Stripe; member = own sign-in only); draft `/privacy` and `/terms` pages with
+  highlighted placeholders + links on sign-in, sign-up, Security; location
+  permission declared (iOS owner Info.plist, owner + crew Android manifests);
+  BL launch screens (iOS Splash.imageset, Android splash.png ×11, Android 12+
+  `windowSplashScreenBackground`). seat/bill/field tests pass; iOS builds.
+  **Android Studio: rebuild + check launch screen, location prompt, Delete
+  account.** No iOS simulators installed on the Mac (Xcode → Settings →
+  Components) so the sign-in screen wasn't checked visually.

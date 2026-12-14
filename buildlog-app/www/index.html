@@ -2992,6 +2992,16 @@
   /* The same box, saying something useful rather than something wrong. */
   .login-error.is-note { color: var(--chalk); background: rgba(76,175,130,0.12); border-color: rgba(76,175,130,0.4); line-height: 1.45; }
   .login-demo-accounts { margin-top: 28px; border-top: 1px solid rgba(255,255,255,0.07); padding-top: 20px; }
+  /* The demo accounts and their passwords are for builds with no server only.
+     Hidden until the server check says there is none (html.local-only), so
+     the live website and the store apps never show them, not even while the
+     page is still finding out. */
+  .login-demo-accounts { display: none; }
+  html.local-only .login-demo-accounts { display: block; }
+  .legal-links { text-align: center; font-family: var(--font-ui); font-size: 0.82rem; color: var(--muted); margin-top: 14px; }
+  .legal-links a { color: var(--muted); text-decoration: underline; cursor: pointer; }
+  .legal-links.legal-agree { text-align: left; margin: 6px 0 14px; }
+  html.local-only .legal-links { display: none; }
   .login-signup-link {
     text-align: center; margin-top: 18px;
     font-family: var(--font-ui); font-size: 0.85rem; color: var(--fog); letter-spacing: 0.5px;
@@ -8090,6 +8100,9 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
    The desktop layout is untouched. Loaded last so it wins at equal specificity.
    ═══════════════════════════════════════════════════════════════════════════ */
 .fs-pick, .fs-tab-short, .photo-hold-hint, .fs-pill-select { display: none; }
+/* A button whose action can't be undone: red text and border, never filled. */
+.btn-secondary.btn-danger-outline { color: #e05050; border-color: rgba(224,80,80,0.55); }
+.btn-secondary.btn-danger-outline:hover { background: rgba(224,80,80,0.12); }
 
 /* Upload is the one header icon in the accent colour: it is what the page is for. */
 .fs-tool.fs-tool-primary { background: var(--rebar); border-color: var(--rebar); color: var(--on-rebar); }
@@ -8748,6 +8761,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
     <div class="login-signup-link">
       New here? <a onclick="openSignupModal()">Create an account</a>
     </div>
+    <div class="legal-links"><a onclick="openLegalPage('privacy')">Privacy</a> · <a onclick="openLegalPage('terms')">Terms</a></div>
     <div class="login-back-to-site">
       <a onclick="backToLanding()">‹ Back to site</a>
     </div>
@@ -8831,6 +8845,9 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
       </select>
       <div class="form-hint">Determines your default access level on each project's phases.</div>
     </div>
+    <div class="form-hint legal-links legal-agree">By creating an account you agree to the
+      <a onclick="openLegalPage('terms')">Terms of Service</a> and
+      <a onclick="openLegalPage('privacy')">Privacy Policy</a>.</div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closeSignupModal()">Cancel</button>
       <button class="btn-confirm" onclick="createAccount()">Create Account</button>
@@ -8980,6 +8997,15 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         </div>
         <button class="btn-secondary" style="font-size:0.98rem;padding:6px 14px" onclick="doLogout()">Sign Out All</button>
       </div>
+      <div class="settings-section-label" style="margin-top:20px">Delete Account</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Delete my account</div>
+          <div class="settings-row-sub" id="deleteAccountSub">Permanently removes your account and its data</div>
+        </div>
+        <button class="btn-secondary btn-danger-outline" style="font-size:0.98rem;padding:6px 14px" onclick="deleteMyAccount()">Delete…</button>
+      </div>
+      <div class="legal-links" style="margin-top:14px"><a onclick="openLegalPage('privacy')">Privacy Policy</a> · <a onclick="openLegalPage('terms')">Terms of Service</a></div>
     </div>
     <div class="settings-foot">
       <button class="btn-cancel" onclick="closeModal('securitySettingsModal')">Cancel</button>
@@ -10222,6 +10248,50 @@ function doLogout() {
   backToLanding();
   renderBioLogin();
   goToProjects();
+}
+
+// The policy pages live on the server (/privacy, /terms), because that is the
+// address the store listings use too. API_BASE is the server in the apps and
+// empty on the website, so this is right in both; the apps hand the address to
+// the phone's browser. A copy with no server has no pages and hides the links.
+function openLegalPage(which) {
+  window.open(API_BASE + '/' + (which === 'terms' ? 'terms' : 'privacy'), '_blank', 'noopener');
+}
+
+// ── Deleting your own account ───────────────────────────────────────────────
+// Required by the App Store and Google Play for any app you can sign up in.
+// An owner deletes the whole company account (projects, photos, documents,
+// team sign-ins, subscription); a team member deletes only their own sign-in.
+// The server asks for the password again — see /api/account/delete.
+async function deleteMyAccount() {
+  if (!currentUser) return;
+  if (!serverMode) {
+    blToast('This copy keeps everything on this device only — there is no online account to delete.');
+    return;
+  }
+  const owner = !currentUser.seat || currentUser.seat === 'owner';
+  const ok = await blConfirm(owner
+    ? `This permanently deletes ${currentUser.company || 'your company'}'s Build Logger account: every project, photo, report and document, everyone's team sign-ins, and the subscription. It can't be undone. Download a backup first if you might need anything.`
+    : `This permanently deletes your own Build Logger sign-in. ${currentUser.company || 'The company'}'s projects stay with them; you'll no longer be able to see them.`,
+    { title: owner ? 'Delete the whole account?' : 'Delete your sign-in?' });
+  if (!ok) return;
+  const input = document.getElementById('blPromptInput');
+  input.type = 'password';
+  let password;
+  try { password = await blPrompt('Password', { title: 'Enter your password to delete', okLabel: 'Delete permanently' }); }
+  finally { input.type = 'text'; }
+  if (!password) return;
+  try {
+    await api('/api/account/delete', { method: 'POST', body: JSON.stringify({ password }) });
+  } catch (e) {
+    blToast(e.message || 'Could not delete the account', 'error');
+    return;
+  }
+  // The saved Face ID / fingerprint sign-in points at an account that is gone.
+  await bioDisable();
+  setAuthToken(null);
+  doLogout();
+  blToast(owner ? 'Your account has been deleted' : 'Your sign-in has been deleted');
 }
 
 // ===================== BIOMETRIC SIGN-IN (iOS / Android app) =====================
@@ -12792,7 +12862,10 @@ let _serverDetection = null;
 let _serverDetectionDone = false;
 function serverDetected() {
   if (!_serverDetection) {
-    _serverDetection = detectServer().finally(() => { _serverDetectionDone = true; });
+    _serverDetection = detectServer().finally(() => {
+      _serverDetectionDone = true;
+      document.documentElement.classList.toggle('local-only', !serverMode);
+    });
   }
   return _serverDetection;
 }
