@@ -88,3 +88,7 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
 - 2026-12-13 · Mac/Claude desktop · Mac made the main work computer; growth
   model (Dec 2 version, from `~/Downloads/..._14_6.html`) added as
   `growth-model/buildlogger-growth-model.html`. Nothing new on GitHub from the PC.
+- 2026-12-13 · Mac/Xcode · readiness check, no code changes. Not store-ready:
+  `BUILDLOG_SERVER_URL` empty (no Render deploy), demo accounts on sign-in,
+  no in-app account deletion, no privacy/terms pages, no iOS team / Android
+  release signing, Capacitor launch screens, no release builds (AAB/IPA).
