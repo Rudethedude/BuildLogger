@@ -1,0 +1,1334 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BuildLogger growth model</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --surface-0: #121211;
+    --surface-1: #1a1a19;
+    --surface-2: #232322;
+    --line:      #34343200;
+    --rule:      #343432;
+    --text-primary:   #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted:     #8e8d85;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --good:    #2f9e44;
+    --warn:    #c98500;
+    --accent:  #ff6a1f;
+    --grid:    #2c2c2a;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --surface-0: #f4f3f0;
+    --surface-1: #fcfcfb;
+    --surface-2: #f0efec;
+    --rule:      #dedcd6;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #76756e;
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --series-3: #1baf7a;
+    --good:    #1f7a30;
+    --warn:    #8a5c00;
+    --grid:    #e6e4de;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 22px 80px; }
+  header.top { display: flex; align-items: flex-start; gap: 16px;
+    border-bottom: 1px solid var(--rule); padding-bottom: 18px; margin-bottom: 26px; }
+  h1 { font-size: 1.45rem; margin: 0 0 4px; letter-spacing: -0.015em; }
+  .sub { color: var(--text-secondary); font-size: 0.9rem; margin: 0; }
+  .sub b { color: var(--text-primary); font-weight: 600; }
+  .spacer { flex: 1 1 auto; }
+  header.top > div:first-child { flex: 1 1 320px; min-width: 0; }
+  header.top button.ghost { flex: 0 0 auto; }
+  button.ghost { background: var(--surface-2); color: var(--text-secondary);
+    border: 1px solid var(--rule); border-radius: 7px; padding: 7px 12px;
+    font: inherit; font-size: 0.85rem; cursor: pointer; }
+  button.ghost:hover { color: var(--text-primary); }
+  h2 { font-size: 1.05rem; margin: 36px 0 4px; letter-spacing: -0.01em; }
+  h2:first-of-type { margin-top: 26px; }
+  .lede { color: var(--text-secondary); font-size: 0.9rem; margin: 0 0 16px; max-width: 72ch; }
+  /* A caveat that belongs with one chart, not with the section. */
+  .foot { color: var(--text-muted); font-size: 0.8rem; line-height: 1.55; max-width: 84ch;
+    margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--rule); }
+
+  /* ── hero numbers ─────────────────────────────────────────────────────── */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1px; background: var(--rule); border: 1px solid var(--rule);
+    border-radius: 10px; overflow: hidden; margin-bottom: 8px; }
+  .stat { background: var(--surface-1); padding: 14px 16px; }
+  .stat .k { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--text-muted); margin-bottom: 5px; }
+  .stat .v { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums; }
+  .stat .n { font-size: 0.78rem; color: var(--text-secondary); margin-top: 2px; }
+
+  /* ── assumptions ──────────────────────────────────────────────────────── */
+  .panel { background: var(--surface-1); border: 1px solid var(--rule);
+    border-radius: 10px; padding: 18px 20px; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px 22px; }
+  .f label { display: block; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 5px; }
+  .f .row { display: flex; align-items: center; gap: 10px; }
+  .f input[type=range] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+  .f output { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 0.9rem;
+    min-width: 54px; text-align: right; }
+  .f .hint { font-size: 0.74rem; color: var(--text-muted); margin-top: 3px; }
+  .mixbar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 8px; gap: 2px; }
+  .mixbar span { display: block; }
+  .toggle { display: flex; align-items: center; gap: 9px; font-size: 0.85rem;
+    color: var(--text-secondary); cursor: pointer; }
+  .toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
+
+  /* ── charts ───────────────────────────────────────────────────────────── */
+  .card { background: var(--surface-1); border: 1px solid var(--rule);
+    border-radius: 10px; padding: 18px 20px 14px; margin-bottom: 8px; }
+  .chart-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+  .chart-title { font-weight: 600; font-size: 0.95rem; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-left: auto; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+    margin-right: 6px; vertical-align: -1px; }
+  .legend span { font-size: 0.8rem; color: var(--text-secondary); white-space: nowrap; }
+  svg { display: block; width: 100%; height: auto; }
+  .ax { fill: var(--text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .axt { fill: var(--text-secondary); font-size: 11px; }
+  .gl { stroke: var(--grid); stroke-width: 1; }
+  .dlab { fill: var(--text-primary); font-size: 11px; font-weight: 600;
+    font-variant-numeric: tabular-nums; }
+  .hit { fill: transparent; cursor: crosshair; }
+  .tip { position: fixed; pointer-events: none; z-index: 20; background: var(--surface-2);
+    border: 1px solid var(--rule); border-radius: 8px; padding: 9px 11px; font-size: 0.8rem;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35); opacity: 0; transition: opacity .1s;
+    font-variant-numeric: tabular-nums; max-width: 240px; }
+  .tip b { display: block; margin-bottom: 4px; font-size: 0.82rem; }
+  .tip .r { display: flex; justify-content: space-between; gap: 14px; color: var(--text-secondary); }
+  .tip .r b { display: inline; margin: 0; color: var(--text-primary); font-weight: 600; }
+  .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+
+  /* ── tables ───────────────────────────────────────────────────────────── */
+  /* An eight-column table does not fit a phone and should not be squeezed
+     into one — it scrolls sideways inside its own card instead of pushing the
+     whole page sideways. */
+  .tscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -4px; padding: 0 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  /* Only the wide data tables need a floor — the two-column one inside a note
+     fits a phone perfectly well and should not drag the page sideways. */
+  .tscroll table { min-width: 440px; }
+  .note table td { padding: 7px 0; border-bottom: 1px solid var(--rule); }
+  .note table tr:last-child td { border-bottom: 0; }
+  th, td { text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--rule); }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--text-muted); font-weight: 600; border-bottom-color: var(--rule); }
+  tbody tr:last-child td { border-bottom: 0; }
+  td { font-variant-numeric: tabular-nums; }
+  td.name { font-variant-numeric: normal; }
+  .muted { color: var(--text-muted); }
+  .pos { color: var(--good); font-weight: 600; }
+  .neg { color: var(--warn); font-weight: 600; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; font-size: 0.84rem; color: var(--text-secondary); }
+  summary:hover { color: var(--text-primary); }
+
+  .note { background: var(--surface-1); border-left: 3px solid var(--accent);
+    border-radius: 0 8px 8px 0; padding: 14px 18px; margin: 14px 0; font-size: 0.9rem;
+    color: var(--text-secondary); }
+  .note b, .note strong { color: var(--text-primary); }
+  .note.good { border-left-color: var(--good); }
+  footer { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--rule);
+    color: var(--text-muted); font-size: 0.82rem; }
+  @media (max-width: 640px) {
+    .wrap { padding: 20px 14px 60px; }
+    .stat .v { font-size: 1.25rem; }
+    th, td { padding: 8px 6px; font-size: 0.8rem; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div>
+    <h1>BuildLogger growth model</h1>
+    <p class="sub">Built on the pricing shipped in <b>v14.6</b> — three tiers, each a monthly
+      service fee plus a rate for everyone after the first, with the rate falling as the tier
+      rises: <b>Crew $29 + $15</b>, <b>Company $56 + $12</b>, <b>Enterprise $128 + $9</b>. Nobody
+      picks one; an account is always on whichever is cheapest for its headcount. No cap and no
+      unlimited tier. Hosted on <b>Render Pro</b>. Every number below is computed from the
+      assumptions you set; nothing is hard-coded.</p>
+  </div>
+  <div class="spacer"></div>
+  <button class="ghost" id="themeBtn" type="button">Light</button>
+</header>
+
+<div class="stats" id="stats"></div>
+<p class="lede" id="statsNote"></p>
+
+<h2>Assumptions</h2>
+<p class="lede">These are the only inputs. Everything else follows from the published prices and
+  from what the app actually costs to run. Drag anything and the whole page recomputes.</p>
+<div class="panel">
+  <div class="fields" id="fields"></div>
+  <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--rule)">
+    <label class="toggle"><input type="checkbox" id="proxy" checked>
+      Photos are served <b style="color:var(--text-primary)">through the app server</b>
+      (how it works today). Untick to price it with the browser pulling bytes straight from R2.</label>
+  </div>
+</div>
+
+<h2>Where the money comes from</h2>
+<p class="lede">Monthly recurring revenue, split by what is being charged for. Seat and storage
+  revenue only appear once customers have been around long enough to outgrow what their plan
+  includes — which is the whole point of the per-seat model.</p>
+<div class="card">
+  <div class="chart-head">
+    <span class="chart-title" id="mrrTitle">MRR over 36 months, as billed</span>
+    <span class="legend" id="mrrLegend"></span>
+  </div>
+  <svg id="mrrChart" viewBox="0 0 900 300" role="img" aria-label="Monthly recurring revenue by source"></svg>
+  <details><summary>Show the numbers</summary><div id="mrrTable"></div></details>
+</div>
+
+<h2>How many customers, and the ceiling</h2>
+<p class="lede">Signing up customers and losing customers reach a standstill at
+  <em>signups ÷ churn</em>. No amount of pricing moves that line — only selling more or
+  keeping people longer does.</p>
+<div class="card">
+  <div class="chart-head">
+    <span class="chart-title" id="custTitle">Customers</span>
+    <span class="legend" id="custLegend"></span>
+  </div>
+  <svg id="custChart" viewBox="0 0 900 260" role="img" aria-label="Customer count against the steady-state ceiling"></svg>
+</div>
+
+<h2>What one customer is worth</h2>
+<p class="lede">At signup and after three years, by market segment. The right-hand columns are
+  where the curve earns its keep: a crew that grows from nine people to thirteen pays for four
+  more without anyone having to sell them anything, and crosses onto the cheaper tier on the
+  way, so the per-head figure falls as the bill rises.</p>
+<div class="card"><div id="tierTable"></div></div>
+
+<h2>The shipped curve against the two it replaced</h2>
+<p class="lede">Three structures on the same customers: the original three tiers with hard caps
+  (Solo $29 for one, Crew $69 up to ten, Company $149 for unlimited people), the $9-a-seat plans
+  that replaced them, and the curve that ships now. The first two are step functions, so this
+  prices a whole distribution of company sizes rather than an average — pricing the average of a
+  band through a step function bills the entire band at whatever tier the average happens to
+  land in, which is how you talk yourself into the wrong answer.</p>
+<div class="card">
+  <div class="chart-head">
+    <span class="chart-title">What a company pays each month, by people on the account after three years</span>
+    <span class="legend" id="cmpLegend"></span>
+  </div>
+  <svg id="cmpChart" viewBox="0 0 900 300" role="img" aria-label="Monthly price by company size under three pricing structures"></svg>
+  <details><summary>Show the numbers</summary><div id="cmpTable"></div></details>
+</div>
+<div id="cmpVerdict"></div>
+
+<h2>And what that does to total revenue</h2>
+<p class="lede">Revenue per customer is not revenue. Total is customers × revenue each, and
+  customers is signups ÷ churn — so a structure can win on price per customer and still lose, or
+  the reverse. This prices the whole book under all three, at the signup rate and churn you set
+  above.</p>
+<div class="card">
+  <div class="chart-head">
+    <span class="chart-title">MRR under each pricing model, same signups and same churn</span>
+    <span class="legend" id="totLegend"></span>
+  </div>
+  <svg id="totChart" viewBox="0 0 900 260" role="img" aria-label="Monthly recurring revenue under three pricing structures"></svg>
+  <p class="foot">These three figures are lower than the headline MRR at the top of the page, and
+  deliberately so: the model up there uses the segment mix you set, which has big accounts in it;
+  this section prices every scheme through the log-normal company-size distribution instead, so
+  the comparison is on identical customers. Read the top of the page for what the business makes
+  and this section for which structure makes more — not the other way round.</p>
+</div>
+<div id="totVerdict"></div>
+
+<h2>Why this is the structure</h2>
+<p class="lede">A monthly service charge, every person on top of it, and a seat rate that falls
+  as the account grows. You are put on the cheapest tier for your headcount rather than picking
+  one, so what you actually pay is the lower envelope of the three lines — which is why there is
+  no size at which adding one more person costs a jump, and why the price per head falls the
+  whole way up. No unlimited tier, so a big firm keeps paying for the people it has. This is the
+  section that decided it.</p>
+<div class="card">
+  <div class="chart-head">
+    <span class="chart-title">What a company pays each month, by how many people it has</span>
+    <span class="legend" id="curveLegend"></span>
+  </div>
+  <svg id="curveChart" viewBox="0 0 900 300" role="img" aria-label="Monthly price against company size under three pricing structures"></svg>
+  <details><summary>Show the numbers</summary><div id="curveTable"></div></details>
+</div>
+<div id="curveVerdict"></div>
+
+<h2>The dials, if you want to move it</h2>
+<p class="lede">Six numbers decide everything above: three service fees and three per-person
+  rates. Each row here is a whole tier set priced through the same cohort machinery, measured
+  against what ships. None of them reintroduces a cap, so nobody is ever told they cannot add a
+  person — and the last four columns are what a real account of that size would pay, which is
+  the part that decides whether a rise is survivable.</p>
+<div class="card"><div id="leverTable"></div></div>
+<div id="leverVerdict"></div>
+
+<h2>What you can afford</h2>
+<p class="lede">Net revenue is after card fees, storage and hosting — so these rows are the
+  fixed cost of being a business, not the cost of serving a customer. The month is when net
+  revenue first covers it.</p>
+<div class="card"><div id="beTable"></div></div>
+
+<h2>What it costs to run</h2>
+<p class="lede">Hosting steps rather than scales: a flat workspace fee, a web service that moves
+  up a size as the book grows, and bandwidth metered past the first 25&nbsp;GB.</p>
+<div class="card"><div id="costTable"></div></div>
+<div id="findings"></div>
+
+<footer>
+  <p>Prices read from the shipped source: the service fees and per-person rates from
+  <code>main.html</code> (<code>TIERS</code>), video allowances and storage blocks from
+  <code>server.js</code>. Render Pro pricing as published
+  November&nbsp;2026 — $25/month flat workspace, 25&nbsp;GB bandwidth included, $0.15/GB after,
+  $0.25/GB-month persistent disk, web services $7 / $25 / $85. Cloudflare R2 at $0.015/GB-month
+  with no egress fee. Stripe at 2.9% + $0.30.</p>
+  <p>Everything else on this page is an assumption, not a measurement. Replace the defaults with
+  your own numbers as soon as you have real ones — especially churn, segment mix and how many
+  photos people actually look at, which between them move the result more than anything else.</p>
+</footer>
+</div>
+
+<div class="tip" id="tip"></div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════════════════
+   THE MODEL
+   A cohort model, because revenue per customer is a function of how long they
+   have been one: headcount drifts up, video piles up, and both are billed.
+   "ARPA × customers" would miss the part of this business that compounds.
+   ═════════════════════════════════════════════════════════════════════════ */
+
+// What shipped before v14.6: a flat base including the first person, then
+// every person after that at the bracket they fell in, graduated like tax
+// brackets. The tiers above price identically — the two are the same curve —
+// so this is kept only as the reference the rewrite was checked against.
+// There is no cap and no unlimited tier, so there is no plan to choose — the
+// bands below are labels for stretches of the same curve, and all they carry
+// is a video allowance.
+// As shipped in v14.6: three tiers, each a monthly service fee plus a rate for
+// everyone after the first, with the rate falling as the tier rises. Nobody
+// picks one — an account is on whichever is cheapest at its headcount, so the
+// bill is the lower envelope of the three lines.
+const TIERS = [
+  { id: 'crew',       name: 'Crew',       fee: 29,  rate: 15, videoGB: 250 },
+  { id: 'company',    name: 'Company',    fee: 56,  rate: 12, videoGB: 1024 },
+  { id: 'enterprise', name: 'Enterprise', fee: 128, rate: 9,  videoGB: 4096 },
+];
+const PRICING = {
+  baseSeats: 1, tiers: TIERS,
+  blockUSD: 5, blockGB: 100, annualMonths: 10, trialDays: 30,
+};
+// Market segments — four sizes of construction business, with a share of
+// signups and a starting headcount each. These are NOT the price tiers and
+// never were: a segment is who signs up, a tier is what they are charged, and
+// a segment can cross tiers as it grows. Collapsing the two is how a model
+// quietly loses the small accounts that are most of the market.
+const SEGMENTS = [
+  { id: 'solo',       name: 'Sole trader' },
+  { id: 'crew',       name: 'Small crew' },
+  { id: 'company',    name: 'Mid company' },
+  { id: 'enterprise', name: 'Large firm' },
+];
+const BANDS = TIERS;
+const tierCost = (t, h, C) => t.fee + t.rate * Math.max(0, h - (C || PRICING).baseSeats);
+
+// Where each tier takes over, worked out from the fees so a change to one
+// cannot leave a stale number in the prose.
+function tierStarts(C) {
+  C = C || PRICING;
+  const out = [1];
+  for (let i = 1; i < C.tiers.length; i++) {
+    let at = Infinity;
+    for (let h = 2; h <= 2000; h++) {
+      if (tierCost(C.tiers[i], h, C) < tierCost(C.tiers[i - 1], h, C)) { at = h; break; }
+    }
+    out.push(at);
+  }
+  return out;
+}
+const bandOf = h => gradPrice(h).band;
+
+// The shipped price: the cheapest tier at this headcount. Fractional
+// headcounts are what a cohort average looks like and the lines handle them
+// without rounding, which keeps the model smooth where a step function would
+// stair-step.
+function gradPrice(h, curve) {
+  const C = curve || PRICING;
+  const costs = C.tiers.map(t => tierCost(t, h, C));
+  const usd = Math.min(...costs);
+  const i = costs.indexOf(usd);
+  const t = C.tiers[i];
+  return { usd, base: t.fee, seats: usd - t.fee, band: t, tierIndex: i,
+           saving: i > 0 ? costs[i - 1] - usd : 0 };
+}
+
+const COSTS = {
+  r2PerGB: 0.015, stripePct: 0.029, stripeFixed: 0.30, photoMB: 0.35,
+  // Render Pro, as published November 2026.
+  renderWorkspace: 25, renderBandwidthFreeGB: 25, renderPerGB: 0.15, renderDiskPerGB: 0.25,
+  renderTiers: [
+    { upTo: 60, usd: 7, label: 'Starter' },
+    { upTo: 300, usd: 25, label: 'Standard' },
+    { upTo: Infinity, usd: 85, label: 'Pro, 4 GB / 2 CPU' },
+  ],
+};
+
+const DEFAULTS = {
+  months: 36, newPerMonth: 10, signupGrowthPct: 0, churnPct: 3,
+  mix: { solo: 38, crew: 42, company: 15, enterprise: 5 },
+  heads: { solo: 1.6, crew: 9, company: 20, enterprise: 45 },
+  headGrowthYr: 12, annualSharePct: 25,
+  photosPerUserDay: 60, videoGBUserMonth: 1.2, workDays: 21,
+  photoViewsPerUserDay: 120, servePhotosThroughServer: true,
+  seatCollectionPct: 100, cac: 150,
+};
+
+function customerAt(tier, tenure, a) {
+  const heads0 = a.heads[tier];
+  const g = Math.pow(1 + a.headGrowthYr / 100, 1 / 12);
+  const heads = heads0 * Math.pow(g, tenure);
+  const sum = g === 1 ? tenure : (Math.pow(g, tenure) - 1) / (g - 1);
+
+  // Everyone past the first is billed, so there is nothing to be "over". What
+  // is still a judgement call is whether every person who uses the app gets
+  // put on the roster: seatCollectionPct is that, and it is the one number on
+  // this page that is a guess about human behaviour rather than arithmetic.
+  const billedSeats = Math.max(0, heads - PRICING.baseSeats) * (a.seatCollectionPct / 100);
+  const priced = gradPrice(PRICING.baseSeats + billedSeats);
+  const seatRev = priced.seats;
+
+  const videoGB = a.videoGBUserMonth * heads0 * sum;
+  const overGB = Math.max(0, videoGB - priced.band.videoGB);
+  const storageRev = Math.ceil(overGB / PRICING.blockGB) * PRICING.blockUSD;
+  const photoGB = a.photosPerUserDay * a.workDays * COSTS.photoMB / 1024 * heads0 * sum;
+  const egressGB = a.servePhotosThroughServer
+    ? heads * a.photoViewsPerUserDay * a.workDays * COSTS.photoMB / 1024 : 0;
+
+  const gross = priced.base + seatRev + storageRev;
+  const annual = a.annualSharePct / 100;
+  const billed = gross * (1 - annual) + gross * annual * (PRICING.annualMonths / 12);
+  const stripeCost = (1 - annual) * (gross * COSTS.stripePct + COSTS.stripeFixed)
+    + annual * ((gross * 12 * (PRICING.annualMonths / 12)) * COSTS.stripePct + COSTS.stripeFixed) / 12;
+  const storageCost = (videoGB + photoGB) * COSTS.r2PerGB;
+
+  return { heads, band: priced.band, billedSeats, plan: priced.base, seats: seatRev, storage: storageRev,
+           gross, billed, stripeCost, storageCost, egressGB, videoGB, photoGB,
+           net: billed - stripeCost - storageCost };
+}
+
+function run(over) {
+  const a = Object.assign({}, DEFAULTS, over || {});
+  a.mix = Object.assign({}, DEFAULTS.mix, (over && over.mix) || {});
+  a.heads = Object.assign({}, DEFAULTS.heads, (over && over.heads) || {});
+  // Four segments of the market, each with its own starting headcount and
+  // share of signups. What any of them is charged comes from its headcount.
+  const tiers = SEGMENTS.map(x => x.id);
+  const mixTotal = tiers.reduce((s, t) => s + a.mix[t], 0) || 1;
+  const survive = 1 - a.churnPct / 100;
+  const cohorts = [], rows = [];
+
+  for (let m = 1; m <= a.months; m++) {
+    cohorts.push({ born: m, size: a.newPerMonth * Math.pow(1 + a.signupGrowthPct / 100, m - 1) });
+    for (const c of cohorts) if (c.born < m) c.size *= survive;
+
+    let customers = 0, baseRev = 0, seatRev = 0, storageRev = 0, billed = 0;
+    let stripeCost = 0, storageCost = 0, seatsBilled = 0, heads = 0, egressGB = 0;
+
+    for (const c of cohorts) {
+      const tenure = m - c.born;
+      customers += c.size;
+      for (const t of tiers) {
+        const n = c.size * (a.mix[t] / mixTotal);
+        if (n <= 0) continue;
+        const r = customerAt(t, tenure, a);
+        baseRev += n * r.plan; seatRev += n * r.seats; storageRev += n * r.storage;
+        billed += n * r.billed; stripeCost += n * r.stripeCost; storageCost += n * r.storageCost;
+        seatsBilled += n * r.billedSeats; heads += n * r.heads; egressGB += n * r.egressGB;
+      }
+    }
+    const tier = COSTS.renderTiers.find(t => customers <= t.upTo);
+    const diskGB = Math.max(5, customers * 0.05);
+    const renderCost = COSTS.renderWorkspace + tier.usd + diskGB * COSTS.renderDiskPerGB
+      + Math.max(0, egressGB - COSTS.renderBandwidthFreeGB) * COSTS.renderPerGB;
+    const infra = renderCost + storageCost;
+    rows.push({ month: m, customers, heads, seatsBilled, egressGB, baseRev, seatRev, storageRev,
+      mrr: billed, grossMRR: baseRev + seatRev + storageRev, stripeCost, storageCost,
+      renderCost, renderTier: tier.label, diskGB, infra, netMRR: billed - stripeCost - infra });
+  }
+  return { assumptions: a, rows };
+}
+
+const ceiling = a => a.newPerMonth / (a.churnPct / 100);
+
+/* ── the two structures this one replaced ───────────────────────────────────
+   Kept so the shipped curve can be checked against what it replaced on the
+   same customers. Neither is live.
+
+   tiersPrice:  three tiers with hard user caps, Company unlimited above 10.
+   flatPrice:   four tiers with included seats and $9 a head past them, where
+                the customer takes whichever is cheapest — which is what the
+                app's own "a plan would be cheaper" nudge told them to do.
+   ────────────────────────────────────────────────────────────────────────── */
+function tiersPrice(h) {
+  if (h <= 1) return { usd: 29, plan: 'Solo' };
+  if (h <= 10) return { usd: 69, plan: 'Crew' };
+  return { usd: 149, plan: 'Company' };
+}
+function flatPrice(h, seat, crewSeats, soloSeats) {
+  seat = seat || 9;
+  crewSeats = crewSeats || 10;
+  soloSeats = soloSeats || 1;
+  return [
+    { plan: 'Solo', usd: 29 + Math.max(0, h - soloSeats) * seat },
+    { plan: 'Crew', usd: 69 + Math.max(0, h - crewSeats) * seat },
+    { plan: 'Company', usd: 149 + Math.max(0, h - 25) * seat },
+    { plan: 'Enterprise', usd: 349 },
+  ].reduce((a, b) => (b.usd < a.usd ? b : a));
+}
+// Shorthand, so the comparison code reads the same shape for all three.
+const nowPrice = (h, curve) => gradPrice(h, curve);
+
+// How many people the customers have. Log-normal over whole numbers, shaped to
+// the US construction trade: roughly 60% under five people, and a long thin
+// tail. Whole numbers matter — see the note above about step functions.
+const SIZE_DIST = (() => {
+  const w = [];
+  let total = 0;
+  for (let h = 1; h <= 200; h++) {
+    const p = Math.exp(-Math.pow(Math.log(h) - 0.95, 2) / (2 * 0.9025)) / h;
+    w.push([h, p]); total += p;
+  }
+  return w.map(([h, p]) => [h, p / total]);
+})();
+
+const SIZE_BANDS = [[1, 1, '1'], [2, 4, '2–4'], [5, 9, '5–9'],
+                    [10, 19, '10–19'], [20, 49, '20–49'], [50, 200, '50+']];
+
+function priceBook(years, curve) {
+  const g = Math.pow(1 + (STATE.headGrowthYr / 100), years);
+  let tiers = 0, flat = 0, now = 0;
+  for (const [h0, p] of SIZE_DIST) {
+    const h = Math.max(1, Math.round(h0 * g));
+    tiers += tiersPrice(h).usd * p;
+    flat  += flatPrice(h).usd * p;
+    now   += nowPrice(h, curve).usd * p;
+  }
+  return { tiers, flat, now };
+}
+
+function bandBreakdown(years) {
+  const g = Math.pow(1 + (STATE.headGrowthYr / 100), years);
+  return SIZE_BANDS.map(([lo, hi, label]) => {
+    let t = 0, f = 0, n = 0, share = 0, heads = 0;
+    for (const [h0, p] of SIZE_DIST) {
+      if (h0 < lo || h0 > hi) continue;
+      const h = Math.max(1, Math.round(h0 * g));
+      t += tiersPrice(h).usd * p; f += flatPrice(h).usd * p; n += nowPrice(h).usd * p;
+      share += p; heads += h * p;
+    }
+    return { label, share, heads: heads / share,
+             tiers: t / share, flat: f / share, now: n / share,
+             weightedDiff: n - t, vsFlat: n - f };
+  });
+}
+
+const OVERHEAD = [
+  { label: 'Just you, run as a proper business',
+    parts: { Insurance: 290, Bookkeeping: 200, 'Tools and domains': 124 } },
+  { label: '+ part-time offshore developer',
+    parts: { Insurance: 290, Bookkeeping: 200, 'Tools and domains': 124, 'Contractor, 20 h/wk at $50': 4333 } },
+  { label: '+ part-time US developer and a desk',
+    parts: { Insurance: 290, Bookkeeping: 200, 'Tools and domains': 124, 'Contractor, 20 h/wk at $90': 7800, Coworking: 500 } },
+  { label: '+ full-time US developer and an office',
+    parts: { Insurance: 290, Bookkeeping: 200, 'Tools and domains': 124, 'Developer, $137k + 35% loaded': 15413, Office: 500 } },
+  { label: 'All of that, and $60k a year for you',
+    parts: { Insurance: 290, Bookkeeping: 200, 'Tools and domains': 124, 'Developer, $137k + 35% loaded': 15413, Office: 500, 'Your pay': 5000 } },
+];
+const overheadTotal = o => Object.values(o.parts).reduce((a, b) => a + b, 0);
+
+function breakEven(rows, monthly, a) {
+  const hit = rows.find(r => r.netMRR >= monthly);
+  if (hit) return { month: hit.month, customers: Math.round(hit.customers) };
+  const last = rows[rows.length - 1];
+  const per = last.netMRR / last.customers;
+  return { month: null, customers: Math.ceil(monthly / per),
+           reachable: ceiling(a) * per >= monthly };
+}
+
+function unitEconomics(rows, a) {
+  const last = rows[rows.length - 1];
+  const netPer = last.netMRR / last.customers, grossPer = last.mrr / last.customers;
+  const lifeMonths = 1 / (a.churnPct / 100);
+  return { arpa: grossPer, netPerCustomer: netPer, marginPct: netPer / grossPer * 100,
+           lifeMonths, ltv: netPer * lifeMonths,
+           paybackMonths: a.cac > 0 ? a.cac / netPer : null,
+           ltvCac: a.cac > 0 ? netPer * lifeMonths / a.cac : null };
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   THE PAGE
+   ═════════════════════════════════════════════════════════════════════════ */
+
+const $ = s => document.querySelector(s);
+const money = n => '$' + Math.round(n).toLocaleString('en-US');
+const money1 = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: n < 100 ? 2 : 0 });
+const num = (n, d = 0) => n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+const STATE = {
+  newPerMonth: 10, signupGrowthPct: 0, churnPct: 3, headGrowthYr: 12, annualSharePct: 25,
+  solo: 38, crew: 42, company: 15, enterprise: 5,
+  hSolo: 1.6, hCrew: 9, hCompany: 20, hEnterprise: 45,
+  photosPerUserDay: 60, photoViewsPerUserDay: 120, videoGBUserMonth: 1.2,
+  cac: 150, servePhotosThroughServer: true, leakPct: 0,
+};
+
+const FIELDS = [
+  { k: 'newPerMonth', label: 'New customers a month', min: 1, max: 60, step: 1,
+    fmt: v => v, hint: 'The one number that decides everything downstream.' },
+  { k: 'churnPct', label: 'Customers lost a month', min: 0.5, max: 8, step: 0.1,
+    fmt: v => v.toFixed(1) + '%', hint: 'Small-business software typically loses 3–5%.' },
+  { k: 'signupGrowthPct', label: 'Signups grow a month', min: -5, max: 15, step: 0.5,
+    fmt: v => v.toFixed(1) + '%', hint: 'Compounding on the signup rate, not the customer count.' },
+  { k: 'headGrowthYr', label: 'Headcount growth a year', min: 0, max: 40, step: 1,
+    fmt: v => v + '%', hint: 'How fast a customer’s crew grows. This is what fills seats.' },
+  { k: 'annualSharePct', label: 'Paying annually', min: 0, max: 100, step: 5,
+    fmt: v => v + '%', hint: 'They pay for ten months and get twelve, and churn less.' },
+  { k: 'cac', label: 'Cost to win a customer', min: 0, max: 1200, step: 25,
+    fmt: v => '$' + v, hint: 'Used for payback and LTV:CAC only.' },
+  { k: 'hCrew', label: 'People on a Crew account', min: 2, max: 30, step: 0.5,
+    fmt: v => num(v, 1), hint: 'Crew includes 10. Past that it is $9 a head.' },
+  { k: 'hCompany', label: 'People on a Company account', min: 5, max: 60, step: 1,
+    fmt: v => num(v), hint: 'Company includes 25.' },
+  { k: 'photoViewsPerUserDay', label: 'Photos opened per person a day', min: 0, max: 500, step: 10,
+    fmt: v => num(v), hint: 'The bandwidth bill. Nobody budgets for this one.' },
+  { k: 'videoGBUserMonth', label: 'Video per person a month', min: 0, max: 6, step: 0.1,
+    fmt: v => num(v, 1) + ' GB', hint: 'Drives the $5-per-100 GB add-on, and the R2 bill.' },
+];
+
+const MIX = [
+  { k: 'solo', label: 'Solo', price: 29 }, { k: 'crew', label: 'Crew', price: 69 },
+  { k: 'company', label: 'Company', price: 149 }, { k: 'enterprise', label: 'Enterprise', price: 349 },
+];
+
+function buildFields() {
+  const host = $('#fields');
+  host.innerHTML = FIELDS.map(f => `
+    <div class="f">
+      <label for="in-${f.k}">${f.label}</label>
+      <div class="row">
+        <input type="range" id="in-${f.k}" min="${f.min}" max="${f.max}" step="${f.step}"
+               value="${STATE[f.k]}" aria-label="${f.label}">
+        <output id="out-${f.k}">${f.fmt(STATE[f.k])}</output>
+      </div>
+      <div class="hint">${f.hint}</div>
+    </div>`).join('') + `
+    <div class="f" style="grid-column:1/-1">
+      <label>Tier mix — the share of customers on each plan</label>
+      <div class="row" style="gap:18px;flex-wrap:wrap">
+        ${MIX.map(m => `<span style="display:flex;align-items:center;gap:7px">
+          <i style="width:9px;height:9px;border-radius:2px;background:${mixColor(m.k)};display:inline-block"></i>
+          <label for="in-${m.k}" style="margin:0;font-size:0.8rem">${m.label}</label>
+          <input type="range" id="in-${m.k}" min="0" max="100" step="1" value="${STATE[m.k]}"
+                 style="width:92px" aria-label="${m.label} share">
+          <output id="out-${m.k}" style="min-width:34px">${STATE[m.k]}%</output></span>`).join('')}
+      </div>
+      <div class="mixbar" id="mixbar"></div>
+      <div class="hint" id="mixhint"></div>
+    </div>`;
+
+  for (const f of FIELDS) {
+    $('#in-' + f.k).addEventListener('input', e => {
+      STATE[f.k] = parseFloat(e.target.value);
+      $('#out-' + f.k).textContent = f.fmt(STATE[f.k]);
+      render();
+    });
+  }
+  for (const m of MIX) {
+    $('#in-' + m.k).addEventListener('input', e => {
+      STATE[m.k] = parseFloat(e.target.value);
+      $('#out-' + m.k).textContent = STATE[m.k] + '%';
+      render();
+    });
+  }
+  $('#proxy').addEventListener('change', e => {
+    STATE.servePhotosThroughServer = e.target.checked; render();
+  });
+}
+const mixColor = k => ({ solo: 'var(--series-1)', crew: 'var(--series-2)',
+  company: 'var(--series-3)', enterprise: 'var(--text-muted)' })[k];
+
+function assumptions() {
+  return {
+    newPerMonth: STATE.newPerMonth, signupGrowthPct: STATE.signupGrowthPct,
+    churnPct: STATE.churnPct, headGrowthYr: STATE.headGrowthYr,
+    annualSharePct: STATE.annualSharePct, cac: STATE.cac,
+    photosPerUserDay: STATE.photosPerUserDay,
+    photoViewsPerUserDay: STATE.photoViewsPerUserDay,
+    videoGBUserMonth: STATE.videoGBUserMonth,
+    servePhotosThroughServer: STATE.servePhotosThroughServer,
+    mix: { solo: STATE.solo, crew: STATE.crew, company: STATE.company, enterprise: STATE.enterprise },
+    heads: { solo: STATE.hSolo, crew: STATE.hCrew, company: STATE.hCompany, enterprise: STATE.hEnterprise },
+  };
+}
+
+/* ── charts ──────────────────────────────────────────────────────────────── */
+const tip = $('#tip');
+function showTip(html, ev) {
+  tip.innerHTML = html; tip.style.opacity = '1';
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY - r.height - 10;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+  if (y < 8) y = ev.clientY + 16;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+const hideTip = () => { tip.style.opacity = '0'; };
+
+function niceTicks(max, count = 5) {
+  if (max <= 0) return [0];
+  const raw = max / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || 10 * mag;
+  // Must reach past max, not stop below it: ending the axis at 300 when the
+  // data goes to 333 draws the line off the top of the chart.
+  const out = [];
+  for (let v = 0; v < max - step * 0.001; v += step) out.push(v);
+  out.push(out[out.length - 1] + step);
+  return out;
+}
+
+function drawMRR(rows) {
+  const W = 900, H = 300, L = 56, R = 14, T = 26, B = 34;
+  const iw = W - L - R, ih = H - T - B;
+  // Each line is scaled by the same annual-billing discount the hero number
+  // uses, so the stack adds up to what actually gets charged rather than to
+  // list price — two different totals on one page is how people lose trust in
+  // a model.
+  const bf = r => r.grossMRR > 0 ? r.mrr / r.grossMRR : 1;
+  const max = Math.max(...rows.map(r => r.mrr)) * 1.08;
+  const ticks = niceTicks(max);
+  const top = ticks[ticks.length - 1];
+  const y = v => T + ih - (v / top) * ih;
+  const bw = iw / rows.length;
+  const series = [
+    { k: 'baseRev', label: 'The $29 base', c: 'var(--series-1)' },
+    { k: 'seatRev', label: 'Seats past the first', c: 'var(--series-2)' },
+    { k: 'storageRev', label: 'Storage add-on', c: 'var(--series-3)' },
+  ];
+  let s = '';
+  for (const t of ticks) s += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
+    <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">${t >= 1000 ? '$' + (t / 1000) + 'k' : '$' + t}</text>`;
+
+  rows.forEach((r, i) => {
+    const x = L + i * bw + bw * 0.16, w = bw * 0.68;
+    let acc = 0;
+    const k = bf(r);
+    for (const sr of series) {
+      const v = r[sr.k] * k;
+      if (v <= 0) { acc += v; continue; }
+      const y0 = y(acc + v), y1 = y(acc);
+      const h = Math.max(0.6, y1 - y0 - 2);   /* 2px surface gap between fills */
+      s += `<rect x="${x.toFixed(1)}" y="${y0.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}"
+             fill="${sr.c}" rx="${Math.min(2, w / 3)}"/>`;
+      acc += v;
+    }
+  });
+  rows.forEach((r, i) => {
+    if ((i + 1) % 6 !== 0 && i !== 0) return;
+    const x = L + i * bw + bw * 0.5;
+    s += `<text class="ax" x="${x.toFixed(1)}" y="${H - B + 17}" text-anchor="middle">${r.month}</text>`;
+  });
+  s += `<text class="axt" x="${L}" y="${H - 4}" text-anchor="start">month</text>`;
+  // direct label on the final bar
+  const last = rows[rows.length - 1];
+  // Clamped inside the plot: an SVG with overflow visible will happily draw a
+  // label outside its own card, and on a tall bar this one did.
+  const labY = Math.max(T + 10, y(last.mrr) - 9);
+  s += `<text class="dlab" x="${(L + iw).toFixed(1)}" y="${labY.toFixed(1)}"
+         text-anchor="end">${money(last.mrr)}/mo</text>`;
+  rows.forEach((r, i) => {
+    const x = L + i * bw;
+    s += `<rect class="hit" x="${x.toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${ih}"
+           data-m="${i}"/>`;
+  });
+  const svg = $('#mrrChart');
+  svg.innerHTML = s;
+  svg.querySelectorAll('.hit').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const r = rows[+el.dataset.m];
+      showTip(`<b>Month ${r.month} · ${num(r.customers)} customers</b>` +
+        series.map(sr => `<div class="r"><span><i style="background:${sr.c}"></i>${sr.label}</span><b>${money(r[sr.k] * bf(r))}</b></div>`).join('') +
+        `<div class="r" style="margin-top:4px;padding-top:4px;border-top:1px solid var(--rule)"><span>Billed</span><b>${money(r.mrr)}</b></div>` +
+        `<div class="r"><span>After costs</span><b>${money(r.netMRR)}</b></div>`, ev);
+    });
+    el.addEventListener('mouseleave', hideTip);
+  });
+  $('#mrrLegend').innerHTML = series.map(sr =>
+    `<span><i style="background:${sr.c}"></i>${sr.label}</span>`).join('');
+}
+
+function drawCustomers(rows, a) {
+  const W = 900, H = 260, L = 56, R = 70, T = 16, B = 34;
+  const iw = W - L - R, ih = H - T - B;
+  const cap = ceiling(a);
+  const max = Math.max(cap, ...rows.map(r => r.customers)) * 1.1;
+  const ticks = niceTicks(max);
+  const top = ticks[ticks.length - 1];
+  const y = v => T + ih - (v / top) * ih;
+  const x = i => L + (i / (rows.length - 1)) * iw;
+  let s = '';
+  for (const t of ticks) s += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
+    <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">${num(t)}</text>`;
+  s += `<line x1="${L}" y1="${y(cap).toFixed(1)}" x2="${W - R}" y2="${y(cap).toFixed(1)}"
+        stroke="var(--series-2)" stroke-width="2" stroke-dasharray="5 4"/>
+        <text class="dlab" x="${W - R + 6}" y="${(y(cap) + 4).toFixed(1)}" fill="var(--series-2)">${num(Math.round(cap))}</text>
+        <text class="ax" x="${W - R + 6}" y="${(y(cap) + 17).toFixed(1)}">ceiling</text>`;
+  const pts = rows.map((r, i) => `${x(i).toFixed(1)},${y(r.customers).toFixed(1)}`).join(' ');
+  s += `<polyline points="${pts}" fill="none" stroke="var(--series-1)" stroke-width="2"
+         stroke-linejoin="round" stroke-linecap="round"/>`;
+  const lastI = rows.length - 1, lastR = rows[lastI];
+  s += `<circle cx="${x(lastI).toFixed(1)}" cy="${y(lastR.customers).toFixed(1)}" r="4.5"
+         fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>
+        <text class="dlab" x="${W - R + 6}" y="${(y(lastR.customers) + 4).toFixed(1)}">${num(Math.round(lastR.customers))}</text>`;
+  rows.forEach((r, i) => {
+    if ((i + 1) % 6 !== 0 && i !== 0) return;
+    s += `<text class="ax" x="${x(i).toFixed(1)}" y="${H - B + 17}" text-anchor="middle">${r.month}</text>`;
+  });
+  s += `<text class="axt" x="${L}" y="${H - 4}">month</text>`;
+  rows.forEach((r, i) => {
+    s += `<rect class="hit" x="${(x(i) - iw / rows.length / 2).toFixed(1)}" y="${T}"
+           width="${(iw / rows.length).toFixed(1)}" height="${ih}" data-m="${i}"/>`;
+  });
+  const svg = $('#custChart');
+  svg.innerHTML = s;
+  svg.querySelectorAll('.hit').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const r = rows[+el.dataset.m];
+      showTip(`<b>Month ${r.month}</b>
+        <div class="r"><span><i style="background:var(--series-1)"></i>Customers</span><b>${num(Math.round(r.customers))}</b></div>
+        <div class="r"><span>People using it</span><b>${num(Math.round(r.heads))}</b></div>
+        <div class="r"><span>Seats billed</span><b>${num(Math.round(r.seatsBilled))}</b></div>
+        <div class="r"><span>Share of ceiling</span><b>${(r.customers / cap * 100).toFixed(0)}%</b></div>`, ev);
+    });
+    el.addEventListener('mouseleave', hideTip);
+  });
+  $('#custLegend').innerHTML =
+    `<span><i style="background:var(--series-1)"></i>Customers</span>` +
+    `<span><i style="background:var(--series-2)"></i>Steady-state ceiling</span>`;
+}
+
+function drawCompare() {
+  const W = 900, H = 300, L = 56, R = 14, T = 26, B = 40;
+  const iw = W - L - R, ih = H - T - B;
+  const bands = bandBreakdown(3);
+  const max = Math.max(...bands.flatMap(b => [b.tiers, b.flat, b.now])) * 1.12;
+  const ticks = niceTicks(max);
+  const top = ticks[ticks.length - 1];
+  const y = v => T + ih - (v / top) * ih;
+  const gw = iw / bands.length;
+  let s = '';
+  for (const t of ticks) s += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
+    <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">$${t}</text>`;
+
+  bands.forEach((b, i) => {
+    const x0 = L + i * gw, bw = gw * 0.21, gap = gw * 0.035;
+    const pairs = [[b.tiers, 'var(--series-1)'], [b.flat, 'var(--series-2)'], [b.now, 'var(--series-3)']];
+    pairs.forEach(([v, c], k) => {
+      const x = x0 + gw * 0.12 + k * (bw + gap);
+      s += `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}"
+             height="${Math.max(1, (y(0) - y(v))).toFixed(1)}" fill="${c}" rx="2"/>
+            <text class="ax" x="${(x + bw / 2).toFixed(1)}" y="${(y(v) - 5).toFixed(1)}"
+             text-anchor="middle">$${Math.round(v)}</text>`;
+    });
+    s += `<text class="axt" x="${(x0 + gw / 2).toFixed(1)}" y="${H - B + 18}" text-anchor="middle">${b.label}</text>
+          <text class="ax" x="${(x0 + gw / 2).toFixed(1)}" y="${H - B + 32}" text-anchor="middle">${
+            b.share * 100 < 1 ? (b.share * 100).toFixed(1) : (b.share * 100).toFixed(0)}% of customers</text>`;
+  });
+  $('#cmpChart').innerHTML = s;
+  $('#cmpLegend').innerHTML =
+    `<span><i style="background:var(--series-1)"></i>3 tiers with caps</span>` +
+    `<span><i style="background:var(--series-2)"></i>$9 a seat</span>` +
+    `<span><i style="background:var(--series-3)"></i>Shipped — tiered fee + cheaper people</span>`;
+
+  $('#cmpTable').innerHTML = tableHTML(
+    ['People', 'Share of customers', '3 tiers', '$9 a seat', 'Shipped', 'vs tiers', 'vs $9 seats'],
+    bands.map(b => [b.label, (b.share * 100).toFixed(1) + '%',
+      money(b.tiers), money(b.flat), { v: '<b>' + money(b.now) + '</b>' },
+      { v: Math.abs(b.weightedDiff) < 0.5 ? '—' : (b.weightedDiff > 0 ? '+' : '−') + money(Math.abs(b.weightedDiff)),
+        cls: b.weightedDiff > 0.5 ? 'pos' : b.weightedDiff < -0.5 ? 'neg' : 'muted' },
+      { v: Math.abs(b.vsFlat) < 0.5 ? '—' : (b.vsFlat > 0 ? '+' : '−') + money(Math.abs(b.vsFlat)),
+        cls: b.vsFlat > 0.5 ? 'pos' : b.vsFlat < -0.5 ? 'neg' : 'muted' }]));
+
+  // ── the verdict ───────────────────────────────────────────────────────
+  const p3 = priceBook(3);
+  const vsTiers = p3.now - p3.tiers, vsFlat = p3.now - p3.flat;
+  const won = bands.filter(b => b.weightedDiff > 0).reduce((a, b) => a + b.weightedDiff, 0) * 100;
+  const lost = -bands.filter(b => b.weightedDiff < 0).reduce((a, b) => a + b.weightedDiff, 0) * 100;
+  const gainShare = bands.filter(b => b.weightedDiff > 0).reduce((a, b) => a + b.share, 0) * 100;
+  const small = bands.slice(0, 2).reduce((a, b) => a + b.share, 0) * 100;
+
+  // Where the shipped curve crosses each of the two it replaced. Stating the
+  // crossover is more use than a direction, because the direction changes.
+  const cross = other => {
+    for (let h = 1; h <= 200; h++) if (nowPrice(h).usd > other(h).usd) return h;
+    return null;
+  };
+  const xT = cross(tiersPrice), xF = cross(flatPrice);
+  const z = v => Math.abs(v) < 0.5 ? 0 : v;
+
+  $('#cmpVerdict').innerHTML = `
+    <div class="note good">
+      <b>Per customer, the shipped curve collects ${money(Math.abs(vsTiers))} a month
+      ${vsTiers >= 0 ? 'more' : 'less'} than the three capped tiers</b> —
+      ${money(p3.now)} against ${money(p3.tiers)} — and
+      ${money(Math.abs(vsFlat))} ${vsFlat >= 0 ? 'more' : 'less'} than the $9-a-seat plans it
+      replaced (${money(p3.flat)}). It is ahead of both, which neither of them managed.
+    </div>
+    <div class="note">
+      <b>Where it comes from.</b> Per 100 customers the curve takes ${money(won)} a month more
+      than the capped tiers across the ${gainShare.toFixed(0)}% of accounts that pay more under
+      it${lost > 0.5 ? `, and gives up ${money(lost)} a month across the ${(100 - gainShare).toFixed(0)}% that pay less` : ''}.
+      The big accounts are most of it: a $149 unlimited tier was a 95% discount on a
+      hundred-person firm, and those people are now billed by the head.
+    </div>
+    <div class="note">
+      <b>Be clear about the small end — this is not a cheaper door than the old tiers.</b>
+      ${xT ? `Up to ${xT - 1} people the curve is cheaper than Crew's $69; from ${xT} it is
+      dearer, and a four-person shop pays ${money(nowPrice(4).usd)} against $69.` :
+      `The curve is cheaper than the capped tiers at every size.`}
+      ${xF ? `Against the $9-a-seat plans the crossover is at ${xF} people.` : ''}
+      What the curve buys at the bottom is not a lower price, it is the absence of a cliff: the
+      second person costs $15 instead of $40, so nobody is ever deciding between a shared login
+      and a tier jump. The ${small.toFixed(0)}% of the market at four people or fewer pays about
+      what it did; the money comes from the top.
+    </div>`;
+
+  // ── the levers ────────────────────────────────────────────────────────
+  // The levers are the three fees and the three rates. Each row is a
+  // whole curve, measured on total revenue at month 36 — the same yardstick
+  // the section above uses, because one question should not have two
+  // denominators on one page.
+  // Six numbers decide everything on this page: three service fees and three
+  // per-person rates. Each row is a whole tier set, priced through the same
+  // cohort machinery, measured on total MRR at month 36 — the same yardstick
+  // the section above uses, because one question should not have two
+  // denominators on one page.
+  const variants = [
+    ['As shipped — $29+$15 · $56+$12 · $128+$9', [[29,15],[56,12],[128,9]]],
+    ['Every fee +$5 — $34 · $61 · $133',          [[34,15],[61,12],[133,9]]],
+    ['Every fee +$10 — $39 · $66 · $138',         [[39,15],[66,12],[138,9]]],
+    ['Cheaper door, fee $19 — $19 · $46 · $118',  [[19,15],[46,12],[118,9]]],
+    ['First rate $16 instead of $15',             [[29,16],[69,12],[141,9]]],
+    ['Flatter discount — $15 · $14 · $13',        [[29,15],[39,14],[64,13]]],
+    ['Steeper discount — $16 · $11 · $7',         [[29,16],[74,11],[174,7]]],
+  ];
+  const tiersTotal = bookUnder('tiers', STATE.newPerMonth, STATE.churnPct, 36,
+                               { leakPct: STATE.leakPct })[35].mrr;
+  const shipped36 = bookUnder('now', STATE.newPerMonth, STATE.churnPct, 36, {})[35].mrr;
+  $('#leverTable').innerHTML = tableHTML(
+    ['Tiers', 'MRR at month 36', 'Against what ships', 'Alone', 'A 5-person crew', 'A 12-person crew', 'A 40-person firm'],
+    variants.map(([label, t]) => {
+      const c = asCurve(t);
+      const v = bookUnder('now', STATE.newPerMonth, STATE.churnPct, 36, { curve: c })[35].mrr;
+      const d = (v / shipped36 - 1) * 100;
+      return [label, money(v),
+        { v: Math.abs(d) < 0.05 ? '—' : (d > 0 ? '+' : '−') + Math.abs(d).toFixed(1) + '%',
+          cls: d > 0.05 ? 'pos' : d < -0.05 ? 'neg' : 'muted' },
+        money(nowPrice(1, c).usd), money(nowPrice(5, c).usd),
+        money(nowPrice(12, c).usd), money(nowPrice(40, c).usd)];
+    }).concat([[
+      { v: '<b>The capped tiers it replaced</b>' }, { v: '<b>' + money(tiersTotal) + '</b>' },
+      { v: ((tiersTotal / shipped36 - 1) * 100).toFixed(1) + '%', cls: 'neg' },
+      money(tiersPrice(1).usd), money(tiersPrice(5).usd),
+      money(tiersPrice(12).usd), money(tiersPrice(40).usd),
+    ]]));
+
+  // The one conclusion worth stating outright, because it is not the obvious
+  // one: the fee moves the book far more than the rate does.
+  const at = t => bookUnder('now', STATE.newPerMonth, STATE.churnPct, 36,
+                            { curve: asCurve(t) })[35].mrr;
+  const feeUp = at([[39,15],[66,12],[138,9]]), rateUp = at([[29,16],[69,12],[141,9]]);
+  $('#leverVerdict').innerHTML = `
+    <div class="note good">
+      <b>The service fee is the lever, not the per-person rate.</b> Ten dollars on every fee is
+      worth ${money(feeUp - shipped36)} a month by month 36
+      (+${((feeUp / shipped36 - 1) * 100).toFixed(1)}%), because most of the market is small
+      accounts where $10 is real money and a forty-person firm barely notices it. Moving the
+      first rate from $15 to $16 instead gives you ${money(rateUp - shipped36)}
+      (+${((rateUp / shipped36 - 1) * 100).toFixed(1)}%) and takes it from the accounts that are
+      already paying the most.
+    </div>
+    <div class="note">
+      <b>What it costs at the door.</b> A $39 fee is a ${Math.round((39 / 29 - 1) * 100)}% rise on
+      a one-person account, which is the most price-sensitive customer you have and the one
+      CompanyCam's $79 is easiest to beat. $34 splits it: about
+      +${((at([[34,15],[61,12],[133,9]]) / shipped36 - 1) * 100).toFixed(0)}% and still reads as
+      under thirty-five.
+    </div>`;
+}
+
+// The same cohort machinery as the main model, but priced off a company-size
+// distribution rather than a tier mix, so the two schemes can be compared on
+// the same customers.
+// which: 'tiers' (the capped plans), 'flat' ($9 a seat), 'now' (the shipped
+// curve). opts carries the knobs each one has: seat/crewSeats for 'flat', a
+// replacement curve for 'now', leakPct for 'tiers'.
+function bookUnder(which, signups, churn, months, opts) {
+  const o = opts || {};
+  const leakPct = o.leakPct || 0;
+  const surv = 1 - churn / 100;
+  const g1 = 1 + STATE.headGrowthYr / 100;
+  const cache = new Map();
+  const ckey = o.curve ? JSON.stringify(o.curve) : '';
+  const arpc = tenure => {
+    const key = [which, tenure, o.seat, o.crewSeats, leakPct, ckey].join(':');
+    if (cache.has(key)) return cache.get(key);
+    const g = Math.pow(g1, tenure / 12);
+    let a = 0;
+    for (const [h0, p] of SIZE_DIST) {
+      const h = Math.max(1, Math.round(h0 * g));
+      if (which === 'tiers') {
+        // A two-person shop facing $29 → $69 for one more login has an obvious
+        // alternative: buy Solo and share it. The leak is them paying the tier
+        // below the one they need — which is what head-counting closes.
+        const cheated = h <= 10 ? 29 : 69;
+        a += (tiersPrice(h).usd * (1 - leakPct / 100) + cheated * (leakPct / 100)) * p;
+      } else if (which === 'flat') {
+        a += flatPrice(h, o.seat, o.crewSeats, 1).usd * p;
+      } else {
+        a += nowPrice(h, o.curve).usd * p;
+      }
+    }
+    cache.set(key, a);
+    return a;
+  };
+  const rows = [];
+  for (let m = 1; m <= months; m++) {
+    let mrr = 0, cust = 0;
+    for (let born = 1; born <= m; born++) {
+      const n = signups * Math.pow(surv, m - born);
+      cust += n; mrr += n * arpc(m - born);
+    }
+    rows.push({ m, mrr, cust });
+  }
+  return rows;
+}
+
+function drawTotals() {
+  const months = 36, sign = STATE.newPerMonth, churn = STATE.churnPct;
+  const oldR = bookUnder('tiers', sign, churn, months, { leakPct: STATE.leakPct });
+  const flatR = bookUnder('flat', sign, churn, months, {});
+  const newR = bookUnder('now', sign, churn, months, {});
+
+  const W = 900, H = 260, L = 62, R = 76, T = 18, B = 34;
+  const iw = W - L - R, ih = H - T - B;
+  const max = Math.max(...oldR.map(r => r.mrr), ...flatR.map(r => r.mrr),
+                       ...newR.map(r => r.mrr)) * 1.1;
+  const ticks = niceTicks(max), top = ticks[ticks.length - 1];
+  const y = v => T + ih - (v / top) * ih;
+  const x = i => L + (i / (months - 1)) * iw;
+  let g = '';
+  for (const t of ticks) g += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
+    <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">${t >= 1000 ? '$' + (t / 1000) + 'k' : '$' + t}</text>`;
+  for (const [rows, col] of [[oldR, 'var(--series-1)'], [flatR, 'var(--series-2)'],
+                             [newR, 'var(--series-3)']]) {
+    g += `<polyline points="${rows.map((r, i) => x(i).toFixed(1) + ',' + y(r.mrr).toFixed(1)).join(' ')}"
+           fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`;
+    const last = rows[months - 1];
+    g += `<circle cx="${x(months - 1).toFixed(1)}" cy="${y(last.mrr).toFixed(1)}" r="4"
+           fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>
+          <text class="dlab" x="${W - R + 7}" y="${(y(last.mrr) + 4).toFixed(1)}" fill="${col}">${money(last.mrr)}</text>`;
+  }
+  for (let i = 0; i < months; i++) {
+    if ((i + 1) % 6 !== 0 && i !== 0) continue;
+    g += `<text class="ax" x="${x(i).toFixed(1)}" y="${H - B + 17}" text-anchor="middle">${i + 1}</text>`;
+  }
+  g += `<text class="axt" x="${L}" y="${H - 3}">month</text>`;
+  $('#totChart').innerHTML = g;
+  $('#totLegend').innerHTML =
+    `<span><i style="background:var(--series-1)"></i>3 tiers with caps</span>` +
+    `<span><i style="background:var(--series-2)"></i>$9 a seat</span>` +
+    `<span><i style="background:var(--series-3)"></i>Shipped — tiered fee + cheaper people</span>`;
+
+  const o = oldR[months - 1].mrr, f = flatR[months - 1].mrr, n = newR[months - 1].mrr;
+  const sum = rows => rows.reduce((t, r) => t + r.mrr, 0);
+  const vsT = (n / o - 1) * 100, vsF = (n / f - 1) * 100;
+  // The old structures each had a lever that would have closed the gap. Worth
+  // keeping, because they are the levers the shipped curve still has.
+  let liftNeeded = 0;
+  for (let l = 0; l <= 200; l++) {
+    if (bookUnder('flat', sign * (1 + l / 100), churn, months, {})[months - 1].mrr >= n) { liftNeeded = l; break; }
+  }
+  // How much sharing-one-login it would have taken for the tiers to fall below
+  // the shipped curve. 0 means they were already below it collected perfectly.
+  let leakNeeded = null;
+  for (let lk = 0; lk <= 90; lk += 1) {
+    if (bookUnder('tiers', sign, churn, months, { leakPct: lk })[months - 1].mrr <= n) { leakNeeded = lk; break; }
+  }
+  const tiersClean = bookUnder('tiers', sign, churn, months, { leakPct: 0 })[months - 1].mrr;
+
+  $('#totVerdict').innerHTML = `
+    <div class="note good">
+      <b>Same signups and same churn, the shipped curve brings in ${money(n - o)} a month more
+      by month 36 than the capped tiers</b> — ${money(n)} against ${money(o)},
+      ${vsT.toFixed(0)}% higher — and ${money(n - f)} a month more than the $9-a-seat plans
+      (${vsF.toFixed(0)}%). Over three years that is ${money(sum(newR) - sum(oldR))} more cash
+      than the tiers and ${money(sum(newR) - sum(flatR))} more than the flat seats.
+    </div>
+    <div class="note">
+      <b>And it wins without needing anything to go right.</b> The $9-a-seat structure only
+      caught up if its cheaper door bought <b>+${liftNeeded}%</b> more signups — a bet on
+      behaviour. The capped tiers ${leakNeeded === 0
+        ? `do not get there at all: collected perfectly, with nobody sharing a login, they still
+           come to <b>${money(tiersClean)}</b> against ${money(n)}`
+        : `only stay ahead while fewer than <b>${leakNeeded}% of customers</b> share one login
+           to dodge a tier jump`}. Those are the bets the shipped curve does not have to make —
+      and more signups and lower churn are still the two levers it has if you want more.
+    </div>`;
+}
+
+// A curve as a one-argument function, for the chart lines and for trying
+// alternative tier sets in the prose below.
+// A whole tier set as a one-argument price function, for the chart lines and
+// for trying alternatives in the prose below.
+const asCurve = tiers => ({ baseSeats: 1,
+  tiers: tiers.map(([fee, rate], i) => ({ ...TIERS[i], fee, rate })) });
+const tiersAs = tiers => h => gradPrice(h, asCurve(tiers)).usd;
+const GRAD = h => gradPrice(h).usd;
+// CompanyCam as published: Core $79 up to 2, Crew $149 for 3, then $34 a head.
+const ccPrice = u => u <= 2 ? 79 : 149 + Math.max(0, u - 3) * 34;
+
+function drawCurve() {
+  const W = 900, H = 300, L = 60, R = 96, T = 20, B = 40;
+  const iw = W - L - R, ih = H - T - B;
+  const sizes = [1, 2, 3, 5, 8, 10, 14, 20, 25, 35, 50, 75, 100];
+  const lines = [
+    { label: '3 tiers with caps', c: 'var(--series-1)', fn: h => tiersPrice(h).usd },
+    { label: '$9 a seat', c: 'var(--series-2)', fn: h => flatPrice(h).usd },
+    { label: 'Shipped — tiered fee + cheaper people', c: 'var(--series-3)', fn: GRAD },
+  ];
+  // log x, because company size is log-distributed and a linear axis would
+  // squash every customer you actually have into the first inch.
+  const xs = v => L + (Math.log(v) / Math.log(100)) * iw;
+  const max = Math.max(...lines.flatMap(l => sizes.map(h => l.fn(h)))) * 1.08;
+  const ticks = niceTicks(max), top = ticks[ticks.length - 1];
+  const y = v => T + ih - (v / top) * ih;
+  let g = '';
+  for (const t of ticks) g += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
+    <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">$${t}</text>`;
+  for (const h of [1, 2, 5, 10, 25, 50, 100]) {
+    g += `<text class="ax" x="${xs(h).toFixed(1)}" y="${H - B + 17}" text-anchor="middle">${h}</text>`;
+  }
+  g += `<text class="axt" x="${L}" y="${H - 3}">people on the account</text>`;
+  for (const l of lines) {
+    g += `<polyline points="${sizes.map(h => xs(h).toFixed(1) + ',' + y(l.fn(h)).toFixed(1)).join(' ')}"
+           fill="none" stroke="${l.c}" stroke-width="2" stroke-linejoin="round"/>`;
+    const end = sizes[sizes.length - 1];
+    g += `<circle cx="${xs(end).toFixed(1)}" cy="${y(l.fn(end)).toFixed(1)}" r="4" fill="${l.c}"
+           stroke="var(--surface-1)" stroke-width="2"/>
+          <text class="dlab" x="${(W - R + 7)}" y="${(y(l.fn(end)) + 4).toFixed(1)}" fill="${l.c}">${money(l.fn(end))}</text>`;
+  }
+  $('#curveChart').innerHTML = g;
+  $('#curveLegend').innerHTML = lines.map(l =>
+    `<span><i style="background:${l.c}"></i>${l.label}</span>`).join('');
+
+  $('#curveTable').innerHTML = tableHTML(
+    ['People', '3 tiers', '$9 a seat', 'Shipped', 'Per head', 'CompanyCam', 'You, as a share of them'],
+    [1, 2, 5, 10, 25, 50, 100, 200].map(h => [h, money(tiersPrice(h).usd), money(flatPrice(h).usd),
+      { v: '<b>' + money(GRAD(h)) + '</b>' }, '$' + (GRAD(h) / h).toFixed(2), money(ccPrice(h)),
+      { v: Math.round(GRAD(h) / ccPrice(h) * 100) + '%', cls: 'muted' }]));
+
+  const months = 36;
+  const oldT = bookUnder('tiers', STATE.newPerMonth, STATE.churnPct, months, { leakPct: STATE.leakPct })[months - 1].mrr;
+  const nowT = bookUnder('flat', STATE.newPerMonth, STATE.churnPct, months, {})[months - 1].mrr;
+  const gradT = bookUnder('now', STATE.newPerMonth, STATE.churnPct, months, {})[months - 1].mrr;
+  $('#curveVerdict').innerHTML = `
+    <div class="note good">
+      <b>The shipped curve makes more than either of the two it replaced —
+      ${money(gradT)} a month at month 36</b>, against ${money(oldT)} under the capped tiers and
+      ${money(nowT)} under the $9-a-seat plans. That is
+      ${((gradT / oldT - 1) * 100).toFixed(0)}% above the tiers and
+      ${((gradT / nowT - 1) * 100).toFixed(0)}% above the flat seats, with no change at all to
+      what a one-person account pays.
+    </div>
+    <div class="note">
+      <b>Two things make the difference.</b> Removing the unlimited tier is worth
+      ${money(GRAD(100) - 349)} a month on a hundred-person firm alone — $349
+      against ${money(GRAD(100))}. And the discount curve is finally consistent: you sit at
+      ${Math.min(...[5, 10, 25, 50, 100].map(h => Math.round(GRAD(h) / ccPrice(h) * 100)))}–${
+        Math.max(...[5, 10, 25, 50, 100].map(h => Math.round(GRAD(h) / ccPrice(h) * 100)))}% of
+      CompanyCam at every size, where the old tiers swung from
+      ${Math.round(tiersPrice(2).usd / ccPrice(2) * 100)}% of their price at two people to
+      ${Math.round(tiersPrice(100).usd / ccPrice(100) * 100)}% at a hundred. A discount that
+      changes by ${Math.abs(Math.round(tiersPrice(2).usd / ccPrice(2) * 100)
+                           - Math.round(tiersPrice(100).usd / ccPrice(100) * 100))} points
+      depending on how many people you hired is not a position, it is an accident.
+    </div>
+    <div class="note">
+      <b>What it costs: the five-to-ten band.</b> Against the $9-a-seat plans it replaced, a
+      five-person crew goes from ${money(flatPrice(5).usd)} to ${money(GRAD(5))}, up
+      ${Math.round((GRAD(5) / flatPrice(5).usd - 1) * 100)}%, and a ten-person one from
+      ${money(flatPrice(10).usd)} to ${money(GRAD(10))}, up
+      ${Math.round((GRAD(10) / flatPrice(10).usd - 1) * 100)}% — on about a fifth of your
+      customers, and the ten-person end of it is a big rise by anyone's reckoning. It is the one
+      place to watch churn after the change. Softening Crew's rate from $15 to $12 would
+      give a five-person crew
+      ${money(tiersAs([[29,12],[44,10],[94,8]])(5))} and still land above
+      the capped tiers overall — Crew's rate is the only number here worth arguing about, and
+      it is the one to reach for if the 5–10 band starts leaving.
+    </div>`;
+}
+
+/* ── tables ──────────────────────────────────────────────────────────────── */
+function tableHTML(cols, rows) {
+  return `<div class="tscroll"><table><thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map((c, i) =>
+      `<td class="${i === 0 ? 'name' : ''}${typeof c === 'object' && c.cls ? ' ' + c.cls : ''}">${
+        typeof c === 'object' ? c.v : c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function render() {
+  const a = assumptions();
+  const total = MIX.reduce((s, m) => s + STATE[m.k], 0);
+  $('#mixbar').innerHTML = MIX.map(m =>
+    `<span style="background:${mixColor(m.k)};width:${total ? STATE[m.k] / total * 100 : 0}%"></span>`).join('');
+  $('#mixhint').textContent = total === 100
+    ? 'Adds to 100%.'
+    : `Adds to ${total}% — the shares are normalised, so only their ratio matters.`;
+
+  const { rows, assumptions: A } = run(a);
+  const last = rows[rows.length - 1];
+  const m12 = rows[11], m24 = rows[23];
+  const u = unitEconomics(rows, A);
+  const cap = ceiling(A);
+
+  $('#stats').innerHTML = [
+    ['MRR, month 12', money(m12.mrr), num(Math.round(m12.customers)) + ' customers'],
+    ['MRR, month 24', money(m24.mrr), num(Math.round(m24.customers)) + ' customers'],
+    ['MRR, month 36', money(last.mrr), num(Math.round(last.customers)) + ' customers'],
+    ['ARR, month 36', money(last.mrr * 12), 'after costs ' + money(last.netMRR * 12)],
+    ['Per customer', money(u.arpa), money(u.netPerCustomer) + ' of it is yours'],
+    ['Gross margin', u.marginPct.toFixed(0) + '%', 'LTV ' + money(u.ltv)],
+  ].map(([k, v, n]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+
+  const seatShare = last.seatRev / last.grossMRR * 100;
+  $('#statsNote').innerHTML =
+    `At ${A.newPerMonth} signups a month and ${A.churnPct}% churn the book levels off at
+     <b>${num(Math.round(cap))} customers</b>. By month 36, <b>${seatShare.toFixed(1)}%</b> of revenue
+     is extra seats and <b>${(last.storageRev / last.grossMRR * 100).toFixed(1)}%</b> is storage —
+     money that arrives without anyone selling anything.
+     At $${A.cac} to win a customer, payback is <b>${u.paybackMonths.toFixed(1)} months</b>
+     and LTV:CAC is <b>${u.ltvCac.toFixed(1)}:1</b>.`;
+
+  drawMRR(rows);
+  drawCustomers(rows, A);
+  drawTotals();
+  drawCompare();
+  drawCurve();
+
+  $('#mrrTable').innerHTML = tableHTML(
+    ['Month', 'Customers', 'The base', 'Seats', 'Storage', 'Billed MRR', 'After costs'],
+    [6, 12, 18, 24, 30, 36].filter(m => m <= rows.length).map(m => {
+      const r = rows[m - 1];
+      return [m, num(Math.round(r.customers)), money(r.baseRev), money(r.seatRev),
+              money(r.storageRev), money(r.mrr), { v: money(r.netMRR), cls: 'pos' }];
+    }));
+
+  // per-segment. These are market segments, not plans: a starting headcount
+  // and a share of signups. The band each one sits in, and the bill, follow
+  // from the headcount, and both drift up as the company grows.
+  $('#tierTable').innerHTML = tableHTML(
+    ['Segment', 'People', 'Tier now', 'Billed now', 'Per head', 'People at 3 yr', 'Tier at 3 yr', 'Billed at 3 yr'],
+    SEGMENTS.map(seg => {
+      const t = seg.id, n0 = customerAt(t, 0, A), n3 = customerAt(t, 35, A);
+      const up = n3.gross - n0.gross;
+      return [seg.name, num(n0.heads, 1), n0.band.name, money(n0.gross),
+        '$' + (n0.gross / n0.heads).toFixed(2), num(n3.heads, 1), n3.band.name,
+        { v: money(n3.gross) + (up > 0 ? ` <span class="muted">+${Math.round(up / n0.gross * 100)}%</span>` : ''),
+          cls: up > 0 ? 'pos' : '' }];
+    }));
+
+  // break-even
+  $('#beTable').innerHTML = tableHTML(
+    ['Setup', 'Costs a month', 'Customers needed', 'Reached'],
+    OVERHEAD.map(o => {
+      const t = overheadTotal(o), b = breakEven(rows, t, A);
+      return [o.label, money(t), num(b.customers),
+        b.month ? { v: 'month ' + b.month, cls: 'pos' }
+                : { v: b.reachable ? 'after month 36' : 'never — above the ceiling', cls: b.reachable ? '' : 'neg' }];
+    }));
+
+  // cost lines
+  const costRow = r => [
+    'Month ' + r.month, money(r.stripeCost), money(r.storageCost),
+    money(r.renderCost) + ` <span class="muted">${r.renderTier}</span>`,
+    num(Math.round(r.egressGB)) + ' GB',
+    money(r.stripeCost + r.infra),
+    (((r.stripeCost + r.infra) / r.mrr) * 100).toFixed(1) + '%',
+  ];
+  $('#costTable').innerHTML = tableHTML(
+    ['', 'Card fees', 'R2 storage', 'Render', 'Bandwidth', 'Total', 'Of revenue'],
+    [12, 24, 36].filter(m => m <= rows.length).map(m => costRow(rows[m - 1])));
+
+  // ── the two findings worth reading twice ────────────────────────────────
+  const noSeats = run(Object.assign({}, a, { seatCollectionPct: 0 })).rows[rows.length - 1];
+  const direct = run(Object.assign({}, a, { servePhotosThroughServer: false }));
+  const directLast = direct.rows[rows.length - 1];
+  const render3yr = rows.reduce((s, r) => s + r.renderCost, 0);
+  const direct3yr = direct.rows.reduce((s, r) => s + r.renderCost, 0);
+  const recovered = last.mrr - noSeats.mrr;
+
+  $('#findings').innerHTML = `
+    <div class="note good"><b>The automatic seat top-up is worth ${money(recovered)} a month by
+      month 36</b> — ${((last.mrr / noSeats.mrr - 1) * 100).toFixed(0)}% more revenue than the same
+      book with seat overage never billed, which is what the product did before v14.2. Over three
+      years it is ${money(rows.reduce((s, r) => s + r.seatRev, 0))} of seat revenue in total.
+      None of it requires a sales conversation; it arrives because crews grow.</div>
+    ${A.servePhotosThroughServer ? `
+    <div class="note"><b>Bandwidth is the cost line to watch on Render Pro.</b> Every photo
+      anyone opens is read from R2 into the server and written out again, so those bytes are
+      billed by Render at $0.15/GB past the first 25 GB — ${num(Math.round(last.egressGB))} GB a
+      month by month 36, or ${money(last.renderCost - directLast.renderCost)} a month.
+      Over three years that is <b>${money(render3yr - direct3yr)}</b>.
+      Redirecting to a short-lived presigned R2 URL instead would move those bytes off Render
+      entirely and keep the bucket private, taking the hosting bill from
+      ${money(last.renderCost)} to ${money(directLast.renderCost)} a month.
+      Untick the box in Assumptions to see the whole model priced that way.</div>` : `
+    <div class="note good"><b>Priced with photos coming straight from R2.</b> Hosting stays at
+      ${money(last.renderCost)} a month at month 36 instead of ${money(run(Object.assign({}, a,
+      { servePhotosThroughServer: true })).rows[rows.length - 1].renderCost)} — R2 charges nothing
+      for egress. This is not how the app works today; it needs the blob endpoint to redirect to a
+      presigned URL rather than stream the bytes itself.</div>`}
+  `;
+}
+
+$('#themeBtn').addEventListener('click', () => {
+  const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+  $('#themeBtn').textContent = dark ? 'Dark' : 'Light';
+  render();
+});
+
+buildFields();
+render();
+</script>
+</body>
+</html>

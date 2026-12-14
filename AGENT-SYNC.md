@@ -16,10 +16,22 @@ another session needs to know goes here, and gets committed and pushed.
 
 ## Source of truth
 
-- GitHub: `https://github.com/Rudethedude/BuildLogger` branch `main`.
-- The Mac checkout at `~/Desktop/BuildLogger/` (worked on by the Xcode session)
-  is the latest build of the website, server, iOS app and Android app.
-- Old copies in `~/Downloads/buildlog-*` on the Mac are pre-Dec-5 and obsolete.
+- **The Mac is the main work computer.** Its checkout at `~/Desktop/BuildLogger/`
+  is the latest build of the website, server, iOS app, Android app and growth model.
+- GitHub `https://github.com/Rudethedude/BuildLogger` branch `main` carries
+  changes between machines. The PC is secondary: `git pull` before working
+  there, commit and push when done, then pull on the Mac.
+- What's in the repo:
+  | Folder | What |
+  |---|---|
+  | `buildlog-server/` | Server, and the website (`public/index.html`) |
+  | `buildlog-app/` | Owner app (iOS + Android) |
+  | `buildlog-field-app/` | Crew app (iOS + Android) |
+  | `growth-model/buildlogger-growth-model.html` | Growth model (standalone page) |
+- Keep one file name per document and let git keep the versions. Don't save
+  `_v2` / `_14_6` copies or edit stray copies in Downloads.
+- Old copies in `~/Downloads/buildlog-*` and `~/Downloads/buildlogger-growth-model_14_6.html`
+  on the Mac are obsolete; the repo is the copy to edit.
 
 ## Rules for every session
 
@@ -73,3 +85,6 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   Android rebuilt and checked. Nothing for iOS.
 - 2026-12-13 · Mac/Claude desktop · added this file so PC and Mac sessions
   share one log; no code changes.
+- 2026-12-13 · Mac/Claude desktop · Mac made the main work computer; growth
+  model (Dec 2 version, from `~/Downloads/..._14_6.html`) added as
+  `growth-model/buildlogger-growth-model.html`. Nothing new on GitHub from the PC.
