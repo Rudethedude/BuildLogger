@@ -47,9 +47,16 @@ another session needs to know goes here, and gets committed and pushed.
 
 ## Machine notes
 
-- **Mac / Xcode session:** cannot write to the home folder (`~/.gradle`,
-  `~/.android`), so Gradle and the emulator hang there. Android builds belong
-  to the Android Studio session.
+- **Mac / Xcode session:** since 2026-12-14 it can write to the home folder,
+  so it can run Gradle (`JAVA_HOME=~/.local/jdk-21 ./gradlew assembleDebug`)
+  and the `BuildLog_Test` emulator itself. If `touch ~/.gradle/x` ever hangs
+  again, Android builds go back to the Android Studio session.
+- **Checking the Android app's page:** `adb forward tcp:9333
+  localabstract:webview_devtools_remote_<pid>` then drive it over the DevTools
+  protocol. To reach a local test server from the app use `adb reverse
+  tcp:<port> tcp:<port>` and `http://localhost:<port>` (`10.0.2.2` is blocked
+  as mixed content from the app's https page). A saved fingerprint sign-in
+  opens Android's fingerprint prompt on launch, which blanks screenshots.
 - **Mac / Android Studio session:** can run Gradle and the `BuildLog_Test`
   emulator; its edit tool runs out of memory on `index.html` (~24k lines),
   so page edits there go through an exact-match Node script.
@@ -104,3 +111,15 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   **Android Studio: rebuild + check launch screen, location prompt, Delete
   account.** No iOS simulators installed on the Mac (Xcode → Settings →
   Components) so the sign-in screen wasn't checked visually.
+- 2026-12-14 · Mac/Xcode · checked store prep on both apps. iOS (iPhone 18 Pro
+  sim + Safari against a test server): sign-in hides demo accounts with a
+  server and shows Privacy · Terms; sign-up agreement line; Security → Delete
+  my account works (owner account removed, login 401); location string in the
+  built app. iOS launch screen changed to a small centred BL mark
+  (Splash.imageset 160pt @1x/2x/3x, contentMode center, brand-blue
+  background): the simulator draws no launch screen at all (black even with
+  a blue background), so **confirm it on a real iPhone**. Android rebuilt
+  here (Gradle 9.6) and run on BuildLog_Test: BL launch screen shows; location
+  prompt appears and returns a fix; server mode hides demo accounts, shows
+  links; Delete account works. Deleting removed the emulator app's saved
+  fingerprint sign-in (re-enable in Security if needed).
