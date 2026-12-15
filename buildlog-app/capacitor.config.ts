@@ -7,6 +7,13 @@ const config: CapacitorConfig = {
   // The app's dark "steel" colour behind the web view, so neither platform
   // flashes white while the page loads.
   backgroundColor: '#1a1f2e',
+  android: {
+    // The page uses optional chaining (?.), which Android System WebView
+    // understands from version 80 (2020). An older, never-updated WebView
+    // would load the app as a blank screen; below this version Capacitor
+    // shows a "please update Android System WebView" message instead.
+    minWebViewVersion: 80,
+  },
   plugins: {
     SystemBars: {
       // Light status-bar icons over the dark app; the page switches to dark

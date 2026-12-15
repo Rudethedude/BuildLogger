@@ -123,3 +123,13 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   prompt appears and returns a fix; server mode hides demo accounts, shows
   links; Delete account works. Deleting removed the emulator app's saved
   fingerprint sign-in (re-enable in Security if needed).
+- 2026-12-14 · Mac/Xcode · older-phone gaps fixed. iOS 15.0–15.3: every
+  unguarded `dvh` size in index.html now has a `vh` fallback before it, and
+  the two rules that mixed `:focus-visible` with other selectors are split
+  (pre-15.4 iOS drops a whole rule it can't parse). Android: owner app
+  `capacitor.config.ts` sets `android.minWebViewVersion: 80` (the page uses
+  `?.`), so an outdated WebView gets Capacitor's update message instead of a
+  blank app. Crew app page doesn't use `?.`, left at the default. Both apps
+  build; Android checked on BuildLog_Test. Not yet run on an iOS 15
+  simulator or an Android 7 emulator.
+
