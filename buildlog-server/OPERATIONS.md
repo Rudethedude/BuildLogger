@@ -275,7 +275,7 @@ curl -s localhost:3000/api/health | jq
 one day. Photos are unaffected; they are in R2 either way. What goes missing is
 the record of which job and phase the most recent ones belong to. Crews can
 re-send from their phones if the photos are still in their camera rolls, which
-is why the crew app tells them not to delete until the app confirms.
+is why the help page tells them not to delete until the upload badge clears.
 
 **Tell your customers.** A short, specific email saying what happened, what was
 lost and what you have changed buys more goodwill than silence ever has.
@@ -335,7 +335,6 @@ All of these live in `/etc/buildlogger/env`. Edit, then
 | `STRIPE_WEBHOOK_SECRET` | If the endpoint is recreated | A mismatch means webhooks are silently rejected and subscription states quietly drift. |
 | `HEALTH_TOKEN` | Freely | Nothing depends on it; the watchdog uses loopback. |
 | `NTFY_TOPIC` | If you ever pasted it somewhere public | Re-subscribe on your phone afterwards, then `node tools/watchdog.js --test`. |
-| Field access codes | Per customer, when crew changes | Customers do this themselves in the app. Never rotate one for them without telling them — it signs out every phone on their crew. |
 
 ---
 

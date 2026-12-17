@@ -150,12 +150,9 @@ async function webhook(type, object, opts = {}) {
     { id: 'si_base', price: 'price_fee_crew', quantity: 1 },
   ], { id: sub.id, metadata: { accountId: String(accountId) } });
 
-  // Two crew phones sign in: three people, so two on the seat line.
-  const fcode = (await req('GET', '/api/field-code', undefined, tok)).body.code;
+  // Two field hands join the team: three people, so two on the seat line.
   for (const who of ['Mike Torres', 'Jo Blake']) {
-    await fetch(BASE + '/api/field-login', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, code: fcode, name: who }) });
+    await req('POST', '/api/members', { name: who, invite: false, group: 'consultant' }, tok);
   }
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('three people on the account now', b.seats.used === 3, b.seats);

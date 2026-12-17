@@ -348,7 +348,7 @@ npm run test:migrate          # the whole disk → R2 move on a populated server
 
 ### A note on the browser tests
 
-`test:field-ui`, `test:e2e`, `test:contrast` and `shots` drive a real Chromium
+`test:help`, `test:contrast` and `shots` drive a real Chromium
 through Playwright, which is **not** a dependency of this package on purpose —
 installing it downloads a browser, and nobody running the server needs that.
 Install it only when you want to run those:
@@ -361,31 +361,28 @@ If Playwright reports a missing browser after an upgrade, its version and the
 downloaded browser build have drifted apart; `npx playwright install chromium`
 fixes it.
 
-## The four deliverables
+## The deliverables
 
-BuildLogger ships as four things, and two of them are generated rather than
-edited:
+BuildLogger is one app, shipped three ways from one source page:
 
 | | What it is | Where its content comes from |
 |---|---|---|
-| `construction-photo-organizer_<v>.html` | The owner app | Edited directly — this is the source |
-| `buildlog-server/` | Backend, plus the web copies of both apps | `public/index.html` is the owner app; `public/field.html` is the crew app |
-| `buildlog-app/` | Capacitor owner app (iOS/Android) | `www/index.html` is a copy of the owner app |
-| `buildlog-field-app/` | Capacitor crew app (iOS/Android) | `www/index.html` is generated from `public/field.html` |
+| `buildlog-server/public/index.html` | The app — and the website | Edited directly — this is the source |
+| `buildlog-app/` | Capacitor app (iOS/Android) | `www/index.html` is a copy of the source |
 
-One source file feeds three places for the owner app and two for the crew app,
-so editing one copy and forgetting the rest is the easy mistake. Two commands
-exist to make that mistake loud instead of silent:
+The office and the field crew use the same app; each person has their own
+sign-in and is one seat. The old separate crew app (`buildlog-field-app/`, `public/field.html`, crew-code sign-in) was retired in Dec 2026.
 
 ```
-npm run sync          # copy the sources into every destination
+npm run sync          # copy the source into the app's www/
 npm run sync:check    # report drift and exit non-zero (use this in CI)
 ```
 
-Change anything in either app and the order is: edit the source, `npm run
-sync`, then `npx cap sync` inside each app folder before building. Ship all
-four together — a server update without the matching app builds leaves phones
-talking to an API they were not built against.
+Change anything in the app and the order is: edit the source, `npm run sync`,
+then `npx cap sync` inside `buildlog-app` before building. Ship them together —
+a server update without the matching app builds leaves phones talking to an API
+they were not built against. Before a store build, `node tools/sync.js --release`
+refuses unless the page points at an https server.
 
 ## Running more than one instance
 
@@ -399,65 +396,17 @@ In production point it at the mounted volume, so a redeploy cannot take the
 database with it. Two instances sharing one directory will fight over the
 SQLite file — give each its own.
 
-## The field crew app
+## Field crews
 
-There are two apps against this one server:
+Field crews use the same app as the office, with their own sign-in: the owner
+adds them in **Your Team** and sends a sign-in link. Each person is one seat.
 
-| | Who | What they see |
-|---|---|---|
-| **BuildLogger** (`/`, plus the iOS/Android build in `buildlog-app`) | You and the office | Everything |
-| **BuildLogger Field** (`/field`, plus `buildlog-field-app`) | Crews on site | Jobs, addresses, phases. Photos in, nothing else out |
+The separate crew app and its shared access code (`/field`,
+`/api/field-login`, `/api/field-code`, `/api/field/*`) were retired in Dec 2026.
+On start the server signs out any crew-code sessions still open and clears
+`field_devices`; the table and `accounts.field_code` stay only because existing
+databases have them.
 
-### How the fence works
-
-A crew phone signs in at `POST /api/field-login` with the company email, a
-six-character access code, and the crew member's name. It gets a session with
-`scope='field'`, and `fullOnly()` — which guards every office and admin route —
-refuses that scope. So a field token reaches exactly three routes:
-
-- `GET  /api/field/bootstrap` — jobs, addresses, phases, photo counts. No photo
-  payloads: a crew app should never pull the company's picture library down
-  over a job-site connection.
-- `POST /api/field/photos` — photos in.
-- `GET  /field` — the app itself.
-
-Point a field token at `/api/state`, `/api/billing` or `/api/admin/*` and it
-gets a 403. This is enforced on the server, not hidden in the UI.
-
-### The access code
-
-Generated on first use, six characters, no `O`/`0`/`I`/`1` — it gets read off a
-screen and typed on a phone in the sun. The office sees it under the account
-menu → **Field Crew App**, along with every phone signed in and how many photos
-each has sent.
-
-`POST /api/field-code/rotate` issues a new code and deletes every field session
-for that account, which is the answer to a lost phone. Photos already sent stay
-in the projects; anything still queued on that phone is simply never delivered.
-
-### Where field photos go
-
-Straight into `invite_uploads` — the same queue the email-invite links use — so
-the office app collects them through polling it already does, with no special
-case for the field. They arrive credited to the crew member's name, which shows
-on the photo in the library's information panel.
-
-One wrinkle worth knowing: `invite_uploads.invite_id` is `NOT NULL` with a
-foreign key, and `node:sqlite` enforces foreign keys. Field photos have no
-invite behind them, so each account gets one permanently-revoked placeholder
-invite (`token = 'field-crew:<id>'`) to satisfy the key. It is filtered out of
-the invite list and `inviteByToken()` refuses it, so it can never be used as a
-public upload link.
-
-### Testing
-
-```
-npm run test:field      # the API: scoping, sign-in, uploads, rotation
-npm run test:field-ui   # the app on a 390px phone, light and dark
-npm run test:e2e        # office and crew in two browsers at once, full loop
-```
-
-`test:e2e` is the one worth watching: it signs an office up, opens the Field
-Crew panel, reads the real code out of the DOM, signs a phone in with it, shoots
-a photo, and then waits for that photo to appear in the office app's project —
-no reload, no fixture, just the polling the product actually does.
+Subs outside the company still send photos through per-project **upload
+links** (`/api/invites`, `/invite?t=…`), which land in `invite_uploads` and are
+filed by the app's polling.

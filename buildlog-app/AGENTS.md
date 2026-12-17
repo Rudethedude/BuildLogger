@@ -1,6 +1,7 @@
 # BuildLogger — notes for AI assistants (Android Studio Gemini, Claude in Xcode)
 
-One product, five deliverables, ONE source page. Keep them identical.
+One product — the website, the iOS app and the Android app — from ONE source page. Keep them identical.
+The office and the field crew use this same app. The old separate crew app (`buildlog-field-app/`, `public/field.html`, crew-code sign-in) was retired in Dec 2026.
 
 **Before any work, `git pull` and read `AGENT-SYNC.md` at the repo root** (shared
 log for the Xcode, Android Studio and PC sessions). Add a line to it when you finish.
@@ -12,9 +13,8 @@ log for the Xcode, Android Studio and PC sessions). Add a line to it when you fi
 | `ios/` | iOS app (Xcode project `ios/App/Buildlogger App.xcodeproj`) |
 | `android/` | Android app (open this folder in Android Studio) |
 | `../buildlog-server/` | Backend (Node + SQLite), deployed on **Render**, photos in **Cloudflare R2**, billing via **Stripe** |
-| `../buildlog-field-app/` | Crew app (iOS/Android), generated from `buildlog-server/public/field.html` by `tools/sync.js` |
 
-All three live in one git repository: `~/Desktop/BuildLogger/` (branch `main`).
+The server and the app live in one git repository: `~/Desktop/BuildLogger/` (branch `main`).
 The owner app's display name is **Build Logger**; its icon is "BL" (white B,
 orange `#e8500a` L, on `#1a1f2e`) set in Outfit Bold, on both platforms.
 

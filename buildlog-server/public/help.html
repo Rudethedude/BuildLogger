@@ -15,8 +15,8 @@
    BuildLogger Help — the page that answers the question instead of you.
 
    Deliberately NOT behind a login. The people who most need help are the ones
-   who cannot get in: a crew member with the wrong access code, an owner who
-   forgot a password. A help centre you have to sign in to read is a help
+   who cannot get in: a crew member who can't sign in, an owner who forgot a
+   password. A help centre you have to sign in to read is a help
    centre that fails exactly when it is needed.
 
    It is one file with no dependencies beyond the webfont, so it keeps working
@@ -333,7 +333,7 @@ footer a {
   <div class="search-wrap">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
     <label for="q" class="skip">Search help</label>
-    <input id="q" type="search" placeholder="Search — try “photos didn’t arrive” or “access code”" autocomplete="off">
+    <input id="q" type="search" placeholder="Search — try “photos didn’t arrive” or “sign in”" autocomplete="off">
   </div>
 
   <div class="tabs" role="tablist" aria-label="Who are you?">
@@ -355,24 +355,22 @@ footer a {
   <article class="qa" id="install">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Putting BuildLogger on your phone<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>There is nothing to download from an app store. Open the link your office sent you in your phone’s browser, then add it to your home screen so it opens like any other app:</p>
-      <p><strong>iPhone —</strong> open the link in Safari, tap the <strong>Share</strong> button at the bottom (the square with an arrow coming out of it), scroll down and tap <strong>Add to Home Screen</strong>.</p>
-      <p><strong>Android —</strong> open the link in Chrome, tap the <strong>⋮</strong> menu at the top right, then <strong>Add to Home screen</strong> or <strong>Install app</strong>.</p>
-      <div class="note">On iPhone this only works in Safari. If you opened the link inside Facebook, Messages or Gmail, tap the <strong>⋯</strong> or compass icon first and choose <strong>Open in Safari</strong> — otherwise there is no Add to Home Screen option to find.</div>
+      <p>Everyone uses the same app — the office and the crew. Install <strong>Build Logger</strong> from the <strong>App Store</strong> on iPhone or <strong>Google Play</strong> on Android.</p>
+      <p>No phone app handy? Open the BuildLogger website in your phone’s browser and sign in there — it is the same app, and you can add it to your home screen (Safari: <strong>Share → Add to Home Screen</strong>; Chrome: <strong>⋮ → Add to Home screen</strong>).</p>
     </div>
   </article>
 
   <article class="qa" id="signin-field">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Signing in for the first time<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>You need three things, and only one of them is a secret:</p>
+      <p>Your office adds you in <strong>Your Team</strong> and sends you a sign-in email.</p>
       <ol>
-        <li><strong>Company email</strong> — your boss’s BuildLogger email, not yours. It is the same for everyone on the crew.</li>
-        <li><strong>Access code</strong> — six characters, from your office.</li>
-        <li><strong>Your name</strong> — type it however you like. It is what shows against the photos you send, so the office knows who took them.</li>
+        <li>Open the email and tap the link.</li>
+        <li>Choose a password. That is your own sign-in — nobody else on the crew uses it.</li>
+        <li>From then on, sign in with <strong>your own email</strong> and that password. On a phone you can turn on Face ID or fingerprint so you don’t have to type it each time.</li>
       </ol>
-      <p>You do not need your own account, a password, or an email address of your own.</p>
-      <p><strong>If it says the code is wrong:</strong> check you have the company email rather than your own, and that the code has not been changed — the office can see the current one and can read it out to you.</p>
+      <p>You see the jobs your office gave you access to.</p>
+      <p><strong>If the link has expired or the email never came:</strong> ask the office to tap <strong>Send sign-in</strong> next to your name again, or to copy the link and text it to you.</p>
     </div>
   </article>
 
@@ -380,12 +378,11 @@ footer a {
     <h3><button class="qa-btn" aria-expanded="false" type="button">Sending photos from the job<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
       <ol>
-        <li>Tap the job you are on.</li>
-        <li>Tap the phase you are shooting — foundation, framing, rough-in, whatever the office set up.</li>
-        <li><strong>Take photo</strong> uses the camera. <strong>From gallery</strong> picks ones you already took.</li>
-        <li>Tap <strong>Send now</strong>.</li>
+        <li>Open the job you are on and go to <strong>Photos</strong>.</li>
+        <li>Pick the phase you are shooting — foundation, framing, rough-in, whatever the office set up.</li>
+        <li>Tap the <strong>upload</strong> icon at the top, then take a photo with the camera or pick ones you already took.</li>
       </ol>
-      <p>Photos go to the job and phase shown at the top of the screen, stamped with your name and the date. Nothing else is asked of you — no forms to fill in, no captions required.</p>
+      <p>Photos go straight into that phase for everyone on the job. Nothing else is asked of you — no forms to fill in, no captions required.</p>
       <div class="note good">You can keep shooting while photos are uploading. Sending happens in the background.</div>
     </div>
   </article>
@@ -393,7 +390,7 @@ footer a {
   <article class="qa" id="video">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Taking video, not just photos<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>Video works everywhere photos do. Tap <strong>Take Photo</strong> and switch your camera to video, or pick a clip from your camera roll with <strong>Gallery</strong>. It files into the same job and phase.</p>
+      <p>Video works everywhere photos do. Tap the <strong>upload</strong> icon and record a clip with the camera, or pick one from your camera roll. It files into the same job and phase.</p>
       <p>Clips show up in the list with a play mark and their length on the thumbnail, so you can tell at a glance what is a photo and what is footage. Tap one to play it; it plays in place rather than taking over the screen.</p>
       <p>A video is kept exactly as your phone recorded it — nothing is re-compressed. That is deliberate: an untouched file is what holds up if the footage is ever the thing being argued about.</p>
       <div class="note">Video is much heavier than photos — a minute of 4K is roughly 350MB, where a photo is under half a megabyte. A single clip can be up to 200MB. Keep an eye on your storage if the crew films a lot.</div>
@@ -403,9 +400,9 @@ footer a {
   <article class="qa" id="no-signal">
     <h3><button class="qa-btn" aria-expanded="false" type="button">No signal on site — do the photos get lost?<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p><strong>No.</strong> Photos queue up on your phone and go on their own as soon as you have coverage again. Keep taking them.</p>
-      <p>The strip at the bottom of the screen tells you where things stand — how many are waiting, and when they went. If it still says photos are waiting after you are back in service, open the app and leave it on screen for a few seconds; sending resumes when the app is in front of you.</p>
-      <div class="note">Don’t delete the photos from your camera roll until the app has said they are sent.</div>
+      <p><strong>No.</strong> Photos are saved on your phone first and upload on their own as soon as you have coverage again. Keep taking them.</p>
+      <p>A small badge shows how many are still waiting to upload. If it still shows photos waiting after you are back in service, open the app and leave it on screen for a few seconds; uploading picks up again.</p>
+      <div class="note">Don’t delete the photos from your camera roll until the badge has cleared.</div>
     </div>
   </article>
 
@@ -420,8 +417,8 @@ footer a {
   <article class="qa" id="shared-phone">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Sharing a phone, or handing it to someone else<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>Tap <strong>Sign out</strong>, then sign back in with the other person’s name. Photos are stamped with whoever was signed in when they were sent, so this is worth doing if it matters who shot what.</p>
-      <p>If a phone is lost or someone leaves the crew, ask the office to change the access code. That signs out every phone at once and takes about five seconds.</p>
+      <p>Everyone has their own sign-in, so on a shared phone open the menu, tap <strong>Sign Out</strong>, and let the next person sign in as themselves. That way the office always knows who added what.</p>
+      <p>If a phone is lost, sign in on another device and use <strong>Sign Out All</strong> — or ask the office to take you off <strong>Your Team</strong> and send you a new sign-in once you have a new phone. Either signs that phone out straight away.</p>
     </div>
   </article>
 </section>
@@ -431,19 +428,19 @@ footer a {
   <h2>Setting up your crew</h2>
 
   <article class="qa" id="crew-setup">
-    <h3><button class="qa-btn" aria-expanded="false" type="button">Getting the crew app to your guys<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <h3><button class="qa-btn" aria-expanded="false" type="button">Getting your crew into the app<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>In the app, open the menu and choose <strong>Field Crew App</strong>. You will see a link and a six-character access code. Text both to your crew.</p>
-      <p>They open the link, add it to their home screen, and sign in with your company email, that code and their own name. No accounts to create, no licences to buy, no app store.</p>
-      <div class="note">The code is the only thing protecting your photos, so treat it like a gate key rather than a password — fine to text to your crew, not fine to put on a sign in the truck. Change it whenever someone leaves.</div>
+      <p>Menu → <strong>Your Team</strong>. Tap <strong>+ Add someone</strong>, type their name and email, then <strong>Send sign-in</strong>.</p>
+      <p>They get an email with a link, choose a password, install Build Logger from the App Store or Google Play, and sign in with their own email. They see the jobs your team settings give them.</p>
+      <div class="note">Each person has their own sign-in, so there is no shared code to change when someone leaves — you just take that one person off the team.</div>
     </div>
   </article>
 
   <article class="qa" id="rotate-code">
-    <h3><button class="qa-btn" aria-expanded="false" type="button">Changing the access code<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
+    <h3><button class="qa-btn" aria-expanded="false" type="button">When someone leaves, or loses a phone<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>Menu → <strong>Field Crew App</strong> → <strong>Change the code</strong>.</p>
-      <p>Every phone currently signed in is signed out immediately, and anyone still on the crew needs the new code. Photos already sent are not affected. Do this when someone leaves, or if a phone goes missing.</p>
+      <p>Menu → <strong>Your Team</strong>, then take that person off the team with <strong>✕</strong> next to their name.</p>
+      <p>They are signed out of every phone at once, and the seat comes back. Photos they already added stay on the job. Everyone else carries on as normal.</p>
     </div>
   </article>
 
@@ -452,7 +449,7 @@ footer a {
     <div class="qa-body" hidden>
       <p>Almost always one of three things, in this order of likelihood:</p>
       <ol>
-        <li><strong>They are still queued on the phone.</strong> No coverage on site. Ask them to open the app somewhere with signal and leave it on screen for a few seconds.</li>
+        <li><strong>They are still waiting on the phone.</strong> No coverage on site. Ask them to open the app somewhere with signal and leave it on screen for a few seconds — the badge clears when everything is up.</li>
         <li><strong>They went to a different job or phase.</strong> Check the other phases on that job first — it is easy to shoot framing photos while the app is still set to foundation.</li>
         <li><strong>Your video allowance is full.</strong> Video uploads stop when you are full; photos are unlimited and keep going. Open <strong>Billing</strong> and see if you are at your limit.</li>
       </ol>
@@ -728,7 +725,7 @@ footer a {
   <article class="qa" id="seats">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Seats: who counts as a user<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>A seat is <strong>one person in your company who uses BuildLogger</strong> — you, the office, and every hand signing in on a crew phone. One rule, nothing to work out.</p>
+      <p>A seat is <strong>one person in your company who uses BuildLogger</strong> — you, the office, and every hand in the field, each with their own sign-in. One rule, nothing to work out.</p>
       <p><strong>Each tier is a monthly service fee plus a rate for everyone after the first</strong>, and the higher the tier, the cheaper each person gets. That discount is the whole reason to be on it.</p>
       <table class="help-table">
         <thead><tr><th>Tier</th><th>Service fee</th><th>Each person after the first</th><th>Cheapest from</th></tr></thead>
@@ -740,11 +737,10 @@ footer a {
       </table>
       <p>So six people is $104 a month on Crew, fifteen is $224 on Company, and thirty is $389 on Enterprise.</p>
       <p><strong>You never pick a tier, and you can never be on the wrong one.</strong> We put you on whichever is cheapest for the people you have and move you the month that changes. At the handover the two tiers cost exactly the same — at ten people Crew and Company are both $164 — so growing into one never makes your bill jump, and the price per head only ever falls as you get bigger. There is no cap on any tier either, so nothing is ever refused because of where you sit on the list.</p>
-      <p><strong>A crew phone counts as a person, not a handset.</strong> Mike re-installing the app, moving to a new phone or signing in again next week is still Mike and still one seat. A name nobody has seen for <strong>30 days</strong> gives its seat back on its own, so the hand who worked two weeks in July is not still on your bill in October.</p>
+      <p><strong>A seat is a person, not a handset.</strong> Mike re-installing the app, moving to a new phone or signing in on a tablet too is still Mike and still one seat. When someone leaves, take them off the team and the seat comes back straight away.</p>
       <p>Subs you send a per-project upload link to are <strong>free</strong> — they are not your company, they have no account, and they can only send photos to the job you pointed them at.</p>
       <p>Menu → <strong>Your Team</strong> is the one list: a line per person with their <strong>name, title, email and phone</strong>, what group they are in, and what a new job gives them. It replaced the separate Default Crew window — there is no second place to keep the same people up to date.</p>
       <p>Type straight into the cells; each one saves when you move off it. <strong>+ Add someone</strong> adds a blank line and never stops offering, because there is no number of seats to run out of. An email address is optional — a crew hand can be just a name and a number — but it is what a sign-in is sent to, so a row without one shows <em>Needs an email</em> in the Sign-in column.</p>
-      <p>A crew phone that signs in before anybody wrote that person down appears on the same list, marked <em>Signed in on the crew code</em>, with <strong>Add details</strong> to give them a proper row. Somebody already on the list who then signs in on a phone is matched by name and does not take a second seat.</p>
       <p>Nothing to buy and nobody to ask. <strong>+ Add someone</strong> on Your Team carries the price of the next person on the button — <strong>+ Add someone — $15/mo</strong> — and adding them is one click. The invoice follows. Take somebody off and it comes straight back down, prorated either way.</p>
       <div class="note">The button sometimes quotes less than your tier's rate. That is the person who moves you onto the next tier: at ten people the next one costs $12, not $15, because adding them puts you on Company and the whole bill is recalculated at Company's rate. Nothing jumps — the two tiers meet at exactly the same number.</div>
       <h4>What happens when somebody joins</h4>
@@ -788,7 +784,7 @@ footer a {
   <article class="qa" id="password">
     <h3><button class="qa-btn" aria-expanded="false" type="button">Forgotten password<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>
     <div class="qa-body" hidden>
-      <p>Email us from the address on the account and we will reset it. Your crew is not affected in the meantime — they sign in with the access code, not your password, so photos keep flowing while you wait.</p>
+      <p>Email us from the address on the account and we will reset it. Your crew is not affected in the meantime — they have their own sign-ins, not your password, so photos keep flowing while you wait.</p>
     </div>
   </article>
 

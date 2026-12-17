@@ -103,8 +103,8 @@ const section = t => console.log('\n--- ' + t + ' ---');
     await page.waitForTimeout(250);
     return page.$$eval('.qa:not([hidden])', els => els.map(e => e.id));
   };
-  let hits = await search('access code');
-  ok('"access code" finds the crew and office answers', hits.length >= 2, hits);
+  let hits = await search('sign-in');
+  ok('"sign-in" finds the crew and office answers', hits.length >= 2, hits);
 
   hits = await search('lien');
   ok('a word that only appears in an answer body still matches', hits.includes('export'), hits);

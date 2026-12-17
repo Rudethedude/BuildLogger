@@ -1,7 +1,8 @@
 // r2check.js — photos through R2, end to end against an S3-compatible mock.
 //
 // Start the server with R2_ENDPOINT pointing at the mock (see npm run
-// test:r2). Signature correctness is proven separately in sigv4check.js; this
+// test:r2), and SWEEP_GRACE_DAYS=0 so the storage clean-up can be checked
+// without waiting out its week-long grace period. Signature correctness is proven separately in sigv4check.js; this
 // covers the parts that only show up in the wiring — that bytes survive the
 // round trip, that the quota row and the object stay in step, that a storage
 // outage does not charge the customer for a photo that was never stored, and
@@ -126,18 +127,17 @@ const hashOf = b => crypto.createHash('sha256').update(b).digest('hex').slice(0,
   const unreachable = await req('GET', '/api/blob/' + id1, undefined, tok);
   ok('502 when the bucket is down', unreachable.status === 502, unreachable.status);
 
-  section('the field crew path stores to R2 too');
-  const code = (await req('GET', '/api/field-code', undefined, tok)).body.code;
-  const fl = await req('POST', '/api/field-login', { email, code, name: 'Dave Kowalski' });
-  ok('crew signed in', fl.status === 200, fl.status);
-  // Crew photos arrive as data URLs in the upload queue, not as blobs, so this
-  // checks the office side picks them up and stores them as blobs on save.
-  const fieldSend = await req('POST', '/api/field/photos', {
-    projectId: 'p1', phaseId: 'ph1',
+  section('the upload-link path still works with R2');
+  const inv = await req('POST', '/api/invites', { email: 'sub.' + Date.now() + '@test.local',
+    projectId: 'p1', projectName: 'Job', phaseId: 'ph1', phaseName: 'Phase' }, tok);
+  ok('upload link made', inv.status === 200 && !!inv.body.token, inv.body);
+  // Upload-link photos arrive as data URLs in the upload queue, not as blobs;
+  // the office side picks them up and stores them as blobs on save.
+  const linkSend = await req('POST', '/api/invite/' + inv.body.token + '/photos', {
     photos: [{ src: 'data:image/jpeg;base64,' + PHOTO.toString('base64').slice(0, 2000),
-               name: 'field.jpg', date: 'Sep 18, 2026', bytes: 1500 }],
-  }, fl.body.token);
-  ok('crew upload accepted', fieldSend.status === 200, fieldSend.body);
+               name: 'sub.jpg', date: 'Sep 18, 2026', bytes: 1500 }],
+  });
+  ok('upload-link photos accepted', linkSend.status === 200, linkSend.body);
 
   section('deleting an account clears the bucket');
   const admin = await req('POST', '/api/login', { email: 'admin@buildlog.local', password: process.env.ADMIN_PASSWORD || 'x' });

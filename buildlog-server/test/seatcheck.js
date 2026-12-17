@@ -37,7 +37,8 @@ async function req(method, path, body, token) {
      b.seats.base === 29 && b.seats.seatsUSD === 0 && b.seats.total === 29, b.seats);
   ok('there is no allowance to have left over — every person is billed',
      b.seats.included === undefined && b.seats.left === undefined, b.seats);
-  ok('and the count is split into office and field', b.seats.office === 1 && b.seats.field === 0, b.seats);
+  ok('and it is one count — office and field crew all have their own sign-in',
+     b.seats.field === undefined && b.seats.office === undefined, b.seats);
   ok('and the owner is told they are the owner', b.youAre === 'owner', b.youAre);
 
   let team = (await req('GET', '/api/members', undefined, own)).body;
@@ -105,23 +106,14 @@ async function req(method, path, body, token) {
   ok('...and the member\'s new one does too',
      (await req('POST', '/api/login', { email: mail('pm'), password: 'pw654321' })).status === 200);
 
-  section('a crew phone takes a seat like anyone else');
-  const code = (await req('GET', '/api/field-code', undefined, own)).body.code;
-  ok('the account has a crew code', !!code, code);
-  const fieldIn = async who => req('POST', '/api/field-login',
-    { email: mail('owner'), code, name: who });
-  ok('a crew phone signs in', (await fieldIn('Mike Torres')).status === 200);
+  section('field crew join the team like anyone else');
+  const addPerson = async (key, name) => req('POST', '/api/members', { email: mail(key), name }, own);
+  ok('a field hand is added', (await addPerson('mike', 'Mike Torres')).status === 200);
   let seat = (await req('GET', '/api/billing', undefined, own)).body.seats;
-  ok('and it counts', seat.used === 3 && seat.field === 1, seat);
-  ok('office and field are counted apart', seat.office === 2, seat);
-
-  ok('the same person on a second handset is still one seat',
-     (await fieldIn('Mike Torres')).status === 200);
+  ok('and takes a seat', seat.used === 3, seat);
+  ok('a second one is a second seat', (await addPerson('jo', 'Jo Blake')).status === 200);
   seat = (await req('GET', '/api/billing', undefined, own)).body.seats;
-  ok('...so the count did not move', seat.used === 3 && seat.field === 1, seat);
-  ok('a different name is a different seat', (await fieldIn('Jo Blake')).status === 200);
-  seat = (await req('GET', '/api/billing', undefined, own)).body.seats;
-  ok('...and that one does count', seat.field === 2 && seat.used === 4, seat);
+  ok('...and counts', seat.used === 4, seat);
 
   section('there is no number to run out of');
   for (const n of ['b', 'c', 'd', 'e', 'f', 'g']) {
@@ -138,26 +130,22 @@ async function req(method, path, body, token) {
   ok('and the eleventh is priced at the next bracket down', seat.used === 11 && seat.total === 176, seat);
   ok('the app is told what the next one costs, not whether it fits', seat.nextSeat === 12, seat);
 
-  section('the crew phone, same as ever — nobody is turned away at the gate');
-  const over = await fieldIn('Sam Reyes');
-  ok('the phone signs in', over.status === 200, over);
-  ok('and is told nothing about being over, because it cannot be',
-     over.body.seatsOver === undefined, over.body);
+  section('the old crew-code sign-in is gone');
+  ok('crew-code sign-in is not offered any more',
+     (await req('POST', '/api/field-login', { email: mail('owner'), code: 'ABCDEF', name: 'Sam' })).status === 404);
+  ok('nor is the crew code', (await req('GET', '/api/field-code', undefined, own)).status === 404);
   seat = (await req('GET', '/api/billing', undefined, own)).body.seats;
-  ok('twelve people', seat.used === 12, seat);
+  ok('the count did not move', seat.used === 11, seat);
   ok('nothing about uploading changed',
      (await req('GET', '/api/billing', undefined, own)).body.uploads.ok === true);
 
-  section('taking a phone off takes it off the bill');
-  const fc = (await req('GET', '/api/field-code', undefined, own)).body;
-  ok('the crew list names the people, not the handsets', fc.crew.length === 3, fc.crew.map(c => c.name));
-  const mike = fc.devices.find(d => /Mike/.test(d.name));
+  section('taking someone off takes them off the bill');
+  const mike = (await req('GET', '/api/members', undefined, own)).body.members.find(m => m.email === mail('mike'));
   const was = (await req('GET', '/api/billing', undefined, own)).body.seats.total;
-  const rm = await req('DELETE', `/api/field-code/device/${mike.id}`, undefined, own);
+  const rm = await req('DELETE', `/api/members/${mike && mike.id}`, undefined, own);
   ok('removing 200', rm.status === 200, rm);
-  ok('his row went with him', rm.body.removed === 1, rm.body);
   ok('and the bill came down by one person at this bracket',
-     rm.body.seats.used === 11 && rm.body.seats.total === was - 12,
+     rm.body.seats.used === 10 && rm.body.seats.total === was - 12,
      { was, now: rm.body.seats.total });
 
   section('seats are not a thing to buy any more');
@@ -166,7 +154,7 @@ async function req(method, path, body, token) {
   ok('and says why in words the app can show',
      /no longer bought separately/i.test(buy.body.error || ''), buy.body);
   ok('while handing back the live numbers so the app can redraw',
-     buy.body.seats && buy.body.seats.used === 11, buy.body.seats);
+     buy.body.seats && buy.body.seats.used === 10, buy.body.seats);
   ok('and the next office person goes in regardless',
      (await req('POST', '/api/members', { email: mail('i') }, own)).status === 200);
 
@@ -182,9 +170,9 @@ async function req(method, path, body, token) {
   const list = (await req('GET', '/api/members', undefined, own)).body;
   const dana = list.members.find(m => m.email === mail('pm'));
   const liveSeats = (await req('GET', '/api/billing', undefined, own)).body.seats;
-  ok('the team list shows every office seat but the owner\'s',
-     list.members.length === liveSeats.office - 1,
-     { listed: list.members.length, office: liveSeats.office });
+  ok('the team list shows every seat but the owner\'s',
+     list.members.length === liveSeats.used - 1,
+     { listed: list.members.length, used: liveSeats.used });
   ok('with the one who accepted no longer pending', dana && dana.pending === false, dana);
   const beforeOff = (await req('GET', '/api/billing', undefined, own)).body.seats.used;
   const off = await req('PATCH', `/api/members/${dana.id}`, { disabled: true }, own);
@@ -206,11 +194,11 @@ async function req(method, path, body, token) {
   ok('while still naming the thing they can use today',
      /upload link/i.test(subTry.body.error || ''), subTry.body.error);
 
-  // Grow the crew past the threshold the honest way: phones signing in.
+  // Grow the crew past the threshold the way it really happens now: people added to the team.
   let grown = (await req('GET', '/api/billing', undefined, own)).body.seats.used;
   for (let i = grown; i < 26; i++) {
-    const r = await fieldIn('Hand ' + i);
-    if (r.status !== 200) ok('phone ' + i + ' signs in', false, r.body);
+    const r = await addPerson('hand' + i, 'Hand ' + i);
+    if (r.status !== 200) ok('hand ' + i + ' is added', false, r.body);
   }
   b = (await req('GET', '/api/billing', undefined, own)).body;
   ok('twenty-six people on the account', b.seats.used === 26, b.seats);

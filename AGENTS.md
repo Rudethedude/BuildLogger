@@ -28,7 +28,8 @@ who fixes it.
   `buildlog-app/android/app/src/main/assets/public/` are generated.
 - After editing it: `cd buildlog-server && node tools/sync.js`, then
   `cd ../buildlog-app && npx cap sync`, so the website, iOS and Android stay
-  identical. The crew app comes from `buildlog-server/public/field.html` the same way.
+  identical. There is one app for the office and the field crew (the separate
+  crew app was retired in Dec 2026).
 - **Syntax-check the page after every edit:** extract each inline `<script>`
   block and run `node --check` on it. The main script is one global scope; a
   single duplicate top-level name (e.g. `blobToBase64`, Dec 2026) breaks the
@@ -45,7 +46,6 @@ who fixes it.
 |---|---|
 | `buildlog-server/` | Node + SQLite server, and the website (`public/`) |
 | `buildlog-app/` | Owner app: `ios/` (Xcode), `android/` (Android Studio), `www/` |
-| `buildlog-field-app/` | Crew app (iOS + Android) |
 | `growth-model/` | Growth model page |
 
 Ignore `node_modules/`, `build/` and `DerivedData` folders.

@@ -164,6 +164,12 @@ try { db.exec(`ALTER TABLE accounts ADD COLUMN people_notified_at TEXT`); } catc
 // times they sign in or change handset.
 try { db.exec(`ALTER TABLE field_devices ADD COLUMN name_key TEXT`); } catch (e) {}
 try { db.exec(`UPDATE field_devices SET name_key = LOWER(TRIM(name)) WHERE name_key IS NULL`); } catch (e) {}
+// The separate crew app (sign-in with the company email + a crew code) was
+// retired in Dec 2026: crews now use the main app as team members with their
+// own sign-in. Any crew phone still signed in is signed out, and its seat goes
+// with it. The table and column stay because existing databases have them.
+try { db.exec(`DELETE FROM sessions WHERE scope='field'`); } catch (e) {}
+try { db.exec(`DELETE FROM field_devices`); } catch (e) {}
 
 // People who sign in to this company's account with their own email. The owner
 // is the accounts row itself and is not listed here. A 'member' holds a seat
@@ -458,14 +464,12 @@ function createSession(accountId, scope = 'full', memberId = null) {
   return token;
 }
 
-// A session nobody has used for this long is ended. Office sign-ins are
-// checked often; a crew phone may sit in a truck between jobs, so it gets longer.
-const SESSION_IDLE_DAYS = { full: 30, field: 90 };
+// A session nobody has used for this long is ended.
+const SESSION_IDLE_DAYS = { full: 30 };
 
 // Ends every session belonging to one person: the owner's own sign-ins, or one
-// team member's. Crew phones (scope 'field') are devices, not this person, and
-// are disconnected from the Team window instead. keepToken survives, so
-// changing a password doesn't sign you out of the device you did it on.
+// team member's. keepToken survives, so changing a password doesn't sign you
+// out of the device you did it on.
 function endSessionsFor(accountId, memberId, keepToken) {
   const sql = memberId
     ? `DELETE FROM sessions WHERE member_id=? AND token<>?`
@@ -659,7 +663,10 @@ app.post('/api/signup', async (req, res) => {
   // date", not "the trial ended a millisecond ago".
   const trialEnds = TRIAL_DAYS > 0
     ? new Date(Date.now() + TRIAL_DAYS * 86400000).toISOString() : null;
-  const info = db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at,trial_ends) VALUES (?,?,?,?,?,?,?)`)
+  // billed_people = 1 from the start: the owner is the baseline, so the very
+  // first person added is announced as "1 person joined" rather than being
+  // quietly folded into a baseline taken after they arrived.
+  const info = db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at,trial_ends,billed_people) VALUES (?,?,?,?,?,?,?,1)`)
     .run(company || name + "'s Company", String(name).trim(), emailNorm, bcrypt.hashSync(password, 10), 'customer', now(), trialEnds);
   const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(info.lastInsertRowid);
   res.json({ token: createSession(acct.id), user: publicUser(acct) });
@@ -743,34 +750,20 @@ function memberRow(m) {
   };
 }
 
-// What the team window draws: the owner, everyone on the roster, and any crew
-// phone whose name nobody has written down yet.
+// What the team window draws: the owner and everyone on the roster.
 function rosterOf(a) {
   const members = db.prepare(`SELECT * FROM members WHERE account_id=? ORDER BY role, created_at`)
     .all(a.id).map(memberRow);
-  const known = rosterKeys(a.id);
-  const crew = fieldSeatNames(a.id);
-  const byKey = {};
-  crew.forEach(c => { byKey[c.k] = c; });
-  // Mark the roster rows that have a phone on the job.
-  members.forEach(m => { const c = byKey[m.nameKey]; if (c) { m.phoneSeen = c.seen; m.photosSent = c.photos; } });
-  const ownerKey = String(a.name || '').toLowerCase().trim();
-  const ownerCrew = byKey[ownerKey];
   return {
-    owner: { name: a.name, email: a.email, title: 'Owner', phone: '',
-             phoneSeen: ownerCrew ? ownerCrew.seen : null },
+    owner: { name: a.name, email: a.email, title: 'Owner', phone: '' },
     members,
-    // Phones with no row of their own, so the office can name them or take
-    // them off rather than wondering who "JT" is.
-    unlisted: crew.filter(c => !known.has(c.k)),
   };
 }
 
 app.get('/api/members', auth, fullOnly, ownerOnly, (req, res) => {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
   const r = rosterOf(a);
-  res.json({ ...r, seats: seatState(a), devices: db.prepare(
-    `SELECT id, name, name_key FROM field_devices WHERE account_id=?`).all(a.id) });
+  res.json({ ...r, seats: seatState(a) });
 });
 
 app.post('/api/members', auth, fullOnly, ownerOnly, async (req, res) => {
@@ -1209,37 +1202,16 @@ const bandOf = people => priceFor(people).tier;
 const BANDS = TIERS;
 const SUBS_FROM = TIER_STARTS[TIERS.length - 1];   // sub accounts come in with the top tier
 
-// A seat is one person in the company who uses BuildLogger: the owner, anyone
-// given their own sign-in, and every crew phone on the field code. One rule,
+// A seat is one person in the company who uses BuildLogger: the owner and
+// every team member with their own sign-in — office or field. One rule,
 // nothing to explain at the door. Sub accounts are the single exception —
 // those are outside firms, they change nothing, and they are never counted.
-//
-// Crew phones are counted by NAME, not by device row: a re-install, a new
-// handset or a second sign-in by the same person is the same seat. A name that
-// has not been seen for FIELD_SEAT_DAYS stops holding one, so a seasonal hand
-// who leaves stops being billed without anyone remembering to tidy up.
 //
 // Overridable so an internal deployment can skip the trial, and so the tests
 // do not have to wait a month to reach the far side of one.
 const TRIAL_DAYS = Number.isFinite(parseFloat(process.env.TRIAL_DAYS))
   ? Math.max(0, parseFloat(process.env.TRIAL_DAYS)) : 30;
 
-const FIELD_SEAT_DAYS = 30;
-
-// Distinct crew names still in use. Old rows from before names were keyed fall
-// back to the name itself, so nothing has to be migrated for the count to work.
-function fieldSeatNames(accountId) {
-  const since = new Date(Date.now() - FIELD_SEAT_DAYS * 86400000).toISOString();
-  return db.prepare(
-    `SELECT COALESCE(NULLIF(name_key,''), LOWER(TRIM(name))) k,
-            MAX(COALESCE(last_seen, created_at)) seen,
-            MAX(name) name, COUNT(*) devices, SUM(photos_sent) photos
-       FROM field_devices
-      WHERE account_id=? AND COALESCE(last_seen, created_at) >= ?
-      GROUP BY k
-      ORDER BY seen DESC`).all(accountId, since);
-}
-function fieldSeatsUsed(accountId) { return fieldSeatNames(accountId).length; }
 
 function officeSeatsUsed(accountId) {
   const r = db.prepare(`SELECT COUNT(*) n FROM members
@@ -1247,30 +1219,14 @@ function officeSeatsUsed(accountId) {
   return 1 + (r ? r.n : 0);          // the owner holds the first seat
 }
 
-// Crew names that are not already somebody on the roster. Mike typed into the
-// team list and Mike signing in on a phone are one person and one seat; only a
-// phone nobody has written down adds to the count.
-function rosterKeys(accountId) {
-  const owner = db.prepare(`SELECT name FROM accounts WHERE id=?`).get(accountId) || {};
-  const keys = new Set([String(owner.name || '').toLowerCase().trim()]);
-  db.prepare(`SELECT name, name_key FROM members WHERE account_id=? AND disabled=0`)
-    .all(accountId)
-    .forEach(m => keys.add(m.name_key || String(m.name || '').toLowerCase().trim()));
-  keys.delete('');
-  return keys;
-}
-function unlistedFieldNames(accountId) {
-  const known = rosterKeys(accountId);
-  return fieldSeatNames(accountId).filter(c => !known.has(c.k));
-}
 
 function seatsUsed(accountId) {
-  return officeSeatsUsed(accountId) + unlistedFieldNames(accountId).length;
+  return officeSeatsUsed(accountId);
 }
 // ── what changed since the last invoice ─────────────────────────────────────
 // There is no cap to go over any more — every person is billed — so nobody can
 // be "over" and nothing has to be bought. What is still worth saying is that
-// the bill moved: a crew phone signing in on a Tuesday raises the next invoice,
+// the bill moved: a new team member joining on a Tuesday raises the next invoice,
 // and the owner should hear that from the app rather than from the invoice.
 //
 // billed_people is the headcount the last invoice was raised on. The gap
@@ -1322,14 +1278,12 @@ function seatState(a) {
   // Keeping the "what changed" bookkeeping here means every path that cares
   // about the headcount goes through one place, so it cannot drift.
   touchSeatCount(a);
-  const office = officeSeatsUsed(a.id);
-  const field = unlistedFieldNames(a.id).length;
-  const used = office + field;
+  const used = officeSeatsUsed(a.id);
   const p = priceFor(used);
   const was = a.billed_people == null ? used : a.billed_people;
   const band = bandOf(used);
   return {
-    used, office, field,
+    used,
     fee: p.fee, rate: p.rate, base: p.fee,
     seatsUSD: p.seats, total: p.total, lines: p.lines,
     billed: p.billedSeats, perHead: p.total / used,
@@ -1344,7 +1298,6 @@ function seatState(a) {
                        rate: p.above.tier.rate, usd: p.above.usd } : null,
     nextTier: p.above ? p.above.tier.name : null,
     nextTierAt: p.above ? tierRange(p.tierIndex + 1).from : null,
-    fieldWindowDays: FIELD_SEAT_DAYS,
     subAccounts: used >= SUBS_FROM,
     // What the last invoice was raised on, and what has happened since.
     billedPeople: was,
@@ -2322,19 +2275,12 @@ async function storeBlob(account, id, buf, mime, res) {
   return true;
 }
 
+
 // Raw binary upload. Base64 inflates a payload by a third and has to be held in
 // memory as a string before decoding, which a 150MB clip will not survive on a
 // small box. Videos come through here; photos keep using the JSON route.
-// A crew phone may push bytes here too: a clip is far too big to travel as a
-// data URL inside the field upload payload, so the field app stores it here and
-// then sends a record that points at it. Field sessions get no other API.
-function fullOrField(req, res, next) {
-  if (req.scope === 'full' || req.scope === 'field') return next();
-  return res.status(403).json({ error: 'This session does not have upload access' });
-}
-
 app.post('/api/blob/:id/raw',
-  auth, fullOrField, canWrite,
+  auth, fullOnly, canWrite,
   express.raw({ type: () => true, limit: VIDEO_MAX_BYTES + 1024 * 1024 }),
   async (req, res) => {
     const allowed = uploadsAllowed(req.account);
@@ -2890,239 +2836,6 @@ function accountStats(accountId) {
   } catch (e) { return { hasData: true, corrupt: true }; }
 }
 
-// ── Field crew API ──────────────────────────────────────────────────────────
-// A crew phone signs in with the company email and a short access code, and
-// gets a scope='field' session. fullOnly() refuses that scope everywhere else,
-// so the only things a field token can reach are the three routes below.
-//
-// Photos land in invite_uploads, the same queue the email-invite links use, so
-// the office app picks them up through the polling it already does.
-
-// Ambiguous characters left out on purpose: this gets read off a screen and
-// typed on a phone, sometimes with gloves on, sometimes in the sun.
-const FIELD_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-function newFieldCode() {
-  let s = '';
-  for (let i = 0; i < 6; i++) {
-    s += FIELD_CODE_ALPHABET[crypto.randomInt(FIELD_CODE_ALPHABET.length)];
-  }
-  return s;
-}
-
-function fieldCodeFor(accountId) {
-  const a = db.prepare(`SELECT field_code FROM accounts WHERE id=?`).get(accountId);
-  if (a && a.field_code) return a.field_code;
-  const code = newFieldCode();
-  db.prepare(`UPDATE accounts SET field_code=? WHERE id=?`).run(code, accountId);
-  return code;
-}
-
-function fieldInviteId(accountId) {
-  const token = 'field-crew:' + accountId;
-  const row = db.prepare(`SELECT id FROM invites WHERE token=?`).get(token);
-  if (row) return row.id;
-  const info = db.prepare(
-    `INSERT INTO invites (account_id, token, email, name, project_id, project_name, created_at, revoked)
-     VALUES (?,?,?,?,?,?,?,1)`)
-    .run(accountId, token, '', 'Field crew', '', '', now());
-  return Number(info.lastInsertRowid);
-}
-
-function fieldOnly(req, res, next) {
-  if (req.scope !== 'field') return res.status(403).json({ error: 'Field session required' });
-  next();
-}
-
-// The office app: show the code, see the phones using it, and cut them all off.
-app.get('/api/field-code', auth, fullOnly, canWrite, (req, res) => {
-  const devices = db.prepare(
-    `SELECT id, name, name_key, created_at, last_seen, photos_sent FROM field_devices
-      WHERE account_id=? ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 60`)
-    .all(req.account.id);
-  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
-  res.json({ code: fieldCodeFor(req.account.id), devices,
-             crew: fieldSeatNames(req.account.id), seats: seatState(a) });
-});
-
-// Take one crew phone off the account. The seat comes back with it.
-app.delete('/api/field-code/device/:id', auth, fullOnly, ownerOnly, (req, res) => {
-  const d = db.prepare(`SELECT * FROM field_devices WHERE id=? AND account_id=?`)
-    .get(req.params.id, req.account.id);
-  if (!d) return res.status(404).json({ error: 'No such phone on this account' });
-  // Everything that person has signed in with, not just this row: one name is
-  // one seat, so releasing it has to release all of them.
-  const key = (d.name_key || String(d.name || '').toLowerCase().trim());
-  const rows = db.prepare(
-    `SELECT id, token FROM field_devices
-      WHERE account_id=? AND COALESCE(NULLIF(name_key,''), LOWER(TRIM(name)))=?`).all(req.account.id, key);
-  const delSess = db.prepare(`DELETE FROM sessions WHERE token=?`);
-  const delDev = db.prepare(`DELETE FROM field_devices WHERE id=?`);
-  rows.forEach(r => { delSess.run(r.token); delDev.run(r.id); });
-  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
-  res.json({ ok: true, removed: rows.length, seats: seatState(a) });
-});
-
-// Rotating signs out every crew phone at once — the point of having it.
-app.post('/api/field-code/rotate', auth, fullOnly, ownerOnly, (req, res) => {
-  const code = newFieldCode();
-  db.prepare(`UPDATE accounts SET field_code=? WHERE id=?`).run(code, req.account.id);
-  const tokens = db.prepare(`SELECT token FROM field_devices WHERE account_id=?`).all(req.account.id);
-  const del = db.prepare(`DELETE FROM sessions WHERE token=?`);
-  tokens.forEach(t => del.run(t.token));
-  db.prepare(`DELETE FROM field_devices WHERE account_id=?`).run(req.account.id);
-  res.json({ ok: true, code, signedOut: tokens.length });
-});
-
-app.post('/api/field-login', (req, res) => {
-  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
-  const code  = String((req.body && req.body.code) || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const name  = String((req.body && req.body.name) || '').trim().slice(0, 60);
-  if (!email || !code) return res.status(400).json({ error: 'Company email and access code are both required' });
-  if (!name) return res.status(400).json({ error: 'Please enter your name so photos are credited' });
-
-  const acct = db.prepare(`SELECT * FROM accounts WHERE email=?`).get(email);
-  // One message for both failures: a wrong code should not reveal which
-  // company emails exist.
-  const wrong = () => res.status(401).json({ error: 'That email and code do not match. Check with your office.' });
-  if (!acct || acct.role === 'admin') return wrong();
-  const expected = acct.field_code;
-  if (!expected || expected !== code) return wrong();
-
-  const token = createSession(acct.id, 'field');
-  const key = name.toLowerCase().trim();
-  // Same person signing in again — a new phone, a re-install, a second shift —
-  // takes over the row they already have rather than opening a second seat.
-  const existing = db.prepare(
-    `SELECT id, token FROM field_devices WHERE account_id=? AND COALESCE(NULLIF(name_key,''), LOWER(TRIM(name)))=?
-      ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 1`).get(acct.id, key);
-  if (existing) {
-    db.prepare(`DELETE FROM sessions WHERE token=?`).run(existing.token);
-    db.prepare(`UPDATE field_devices SET token=?, name=?, name_key=?, last_seen=? WHERE id=?`)
-      .run(token, name, key, now(), existing.id);
-  } else {
-    db.prepare(`INSERT INTO field_devices (account_id, token, name, name_key, created_at, last_seen)
-                VALUES (?,?,?,?,?,?)`).run(acct.id, token, name, key, now(), now());
-  }
-
-  // Over the limit is the office's problem to solve, not this phone's. The
-  // crew is on a job site; refusing them here is how a company stops using the
-  // app altogether.
-  const seats = seatState(db.prepare(`SELECT * FROM accounts WHERE id=?`).get(acct.id));
-  if (seats.over > 0) {
-    console.log(`Account ${acct.id} is ${seats.over} over its ${seats.owned} seats (field sign-in: ${name})`);
-  }
-  // accountId lets the crew app keep each company's unsent photos apart.
-  res.json({ token, company: acct.company, accountId: acct.id, name, seatsOver: seats.over });
-});
-
-// Everything a phone needs to choose where a photo goes. Deliberately no photo
-// payloads: a crew app should never pull the company's picture library down
-// over a job-site connection.
-app.get('/api/field/bootstrap', auth, fieldOnly, (req, res) => {
-  const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(req.account.id);
-  let state = {};
-  try { state = row ? JSON.parse(row.data) : {}; } catch (e) {}
-  const projects = (state.projects || [])
-    .filter(p => p && p.id && p.status !== 'cancelled')
-    .map(p => ({
-      id: p.id,
-      name: p.name || 'Untitled project',
-      client: p.client || '',
-      address: p.address || '',
-      siteId: p.siteId || '',
-      status: p.status || 'active',
-      phases: (p.phases || []).map(ph => ({
-        id: ph.id,
-        name: ph.name || 'Phase',
-        status: ph.status || '',
-        photos: (ph.photos || []).length,
-      })),
-    }));
-  // Current jobs first — that is what someone standing on a site wants.
-  const rank = { active: 0, planned: 1, complete: 2 };
-  projects.sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3) || a.name.localeCompare(b.name));
-
-  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
-  db.prepare(`UPDATE field_devices SET last_seen=? WHERE token=?`).run(now(), req.token);
-
-  res.json({
-    company: req.account.company,
-    accountId: req.account.id,
-    name: (dev && dev.name) || '',
-    projects,
-    uploads: uploadsAllowed(req.account),
-  });
-});
-
-app.post('/api/field/photos', auth, fieldOnly, (req, res) => {
-  const allowed = uploadsAllowed(req.account);
-  if (!allowed.ok) return res.status(402).json({ error: allowed.reason, billing: true });
-
-  const b = req.body || {};
-  const projectId = String(b.projectId || '');
-  const phaseId = String(b.phaseId || '');
-  if (!projectId) return res.status(400).json({ error: 'No project chosen' });
-
-  const photos = Array.isArray(b.photos) ? b.photos : [];
-  const clean = photos.slice(0, 40).map(p => {
-    const rec = {
-      src:   String(p.src || ''),
-      name:  String(p.name || 'field-photo.jpg').slice(0, 120),
-      date:  String(p.date || '').slice(0, 40),
-      size:  String(p.size || '').slice(0, 20),
-      bytes: Number(p.bytes) || 0,
-      gps:   p.gps ? String(p.gps).slice(0, 60) : '',
-    };
-    // A clip is already in the blob store by the time this arrives; the record
-    // only carries the pointer and a poster frame small enough to travel.
-    if (p.kind === 'video') {
-      rec.kind = 'video';
-      rec.blobId = String(p.blobId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      rec.mime = cleanMime(p.mime, 'video/mp4') || 'video/mp4';
-      rec.duration = Number(p.duration) || 0;
-      rec.poster = String(p.poster || '').startsWith('data:image/') ? String(p.poster) : '';
-      rec.src = '';
-    }
-    return rec;
-  }).filter(p => p.kind === 'video'
-    ? !!p.blobId && !!db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, p.blobId)
-    : p.src.startsWith('data:image/'));
-  if (!clean.length) return res.status(400).json({ error: 'No usable photos or video in that upload' });
-
-  const dev = db.prepare(`SELECT id, name FROM field_devices WHERE token=?`).get(req.token);
-  const payload = JSON.stringify({
-    projectId, phaseId,
-    uploader: (dev && dev.name) || 'Field crew',
-    source: 'field',
-    photos: clean,
-  });
-  if (payload.length > INVITE_UPLOAD_LIMIT) {
-    return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
-  }
-
-  // No storage check here. Photos are unlimited on every plan, and the quota
-  // counts video only — and each clip in this batch was already stored, and
-  // checked against the video allowance, when it was uploaded on its own
-  // (storeBlob). Checking again here only ever turned away ordinary photos
-  // once the video allowance was used up.
-
-  // The phone sends the same batchId when it retries. If this batch already
-  // arrived (the reply was lost on a bad connection), say so and store nothing.
-  const batchKey = String(b.batchId || '').slice(0, 200);
-  if (batchKey && db.prepare(`SELECT id FROM invite_uploads WHERE account_id=? AND batch_key=?`)
-                    .get(req.account.id, batchKey)) {
-    return res.json({ ok: true, received: clean.length, duplicate: true });
-  }
-  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at, batch_key) VALUES (?,?,?,?,?)`)
-    .run(req.account.id, fieldInviteId(req.account.id), payload, now(), batchKey || null);
-  if (dev) {
-    db.prepare(`UPDATE field_devices SET photos_sent = photos_sent + ?, last_seen = ? WHERE id = ?`)
-      .run(clean.length, now(), dev.id);
-  }
-  res.json({ ok: true, received: clean.length });
-});
-
-app.get('/field', (req, res) => res.sendFile(path.join(__dirname, 'public', 'field.html')));
 
 app.get('/api/admin/accounts', auth, fullOnly, adminOnly, (req, res) => {
   const accounts = db.prepare(`SELECT id, company, name, email, role, created_at, last_seen, plan, trial_ends, card_json FROM accounts ORDER BY created_at DESC`).all();
@@ -3335,7 +3048,6 @@ app.listen(PORT, () => {
   console.log(process.env.SMTP_URL
     ? 'Invite email           → SMTP configured'
     : 'Invite email           → not configured (set SMTP_URL to email invites; links still work)');
-  console.log(`Field crew app         → ${PUBLIC_URL}/field`);
   if (r2) {
     console.log(`Photo storage          → Cloudflare R2, bucket "${R2_CFG.bucket}"`);
     // Proved rather than assumed: bad credentials should surface at boot, not

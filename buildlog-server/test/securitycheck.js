@@ -49,12 +49,9 @@ const join = async (joinUrl, password) =>
   const pmTok = await join(pm.body.joinUrl, 'pw123456');
   ok('a team member signs in', !!pmTok);
   ok('5 · a team member cannot buy storage', (await req('POST', '/api/storage-blocks', { blocks: 2 }, pmTok)).status === 403);
-  ok('6 · a team member cannot change the crew code', (await req('POST', '/api/field-code/rotate', {}, pmTok)).status === 403);
-  ok('...but can still see it to hand to the crew', (await req('GET', '/api/field-code', undefined, pmTok)).status === 200);
 
-  // Sub accounts need 26 people: grow the crew the way it really happens.
-  const code = (await req('GET', '/api/field-code', undefined, tok)).body.code;
-  for (let i = 0; i < 26; i++) await req('POST', '/api/field-login', { email: mail('owner'), code, name: 'Hand ' + i });
+  // Sub accounts need 26 people: grow the team the way it really happens.
+  for (let i = 0; i < 25; i++) await req('POST', '/api/members', { email: mail('hand' + i), name: 'Hand ' + i }, tok);
   const img = Buffer.from('fakejpeg').toString('base64');
   for (const id of ['blobP1', 'blobP2', 'blobRpt']) await req('POST', '/api/blob', { id, mime: 'image/jpeg', data: img }, tok);
   await req('PUT', '/api/state', { projects: [
@@ -71,7 +68,6 @@ const join = async (joinUrl, password) =>
   ok('6 · ...or list or revoke share links',
      (await req('GET', '/api/shares', undefined, subTok)).status === 403 &&
      (await req('POST', '/api/shares/x/revoke', {}, subTok)).status === 403);
-  ok('6 · ...or see the crew code', (await req('GET', '/api/field-code', undefined, subTok)).status === 403);
   ok('6 · ...or mark crew uploads received', (await req('POST', '/api/invite-uploads/ack', { ids: [] }, subTok)).status === 403);
   ok('6 · ...or start the storage clean-up', (await req('POST', '/api/blobs/sweep', {}, subTok)).status === 403);
   const rawUp = await fetch(`${BASE}/api/blob/subRaw/raw`, { method: 'POST',

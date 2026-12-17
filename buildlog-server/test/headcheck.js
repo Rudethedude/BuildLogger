@@ -45,14 +45,11 @@ async function account(base, tag) {
 const seatsOf = async (base, token) =>
   (await req(base, 'GET', '/api/billing', undefined, token)).body.seats;
 
-// The office adding a roster row is a deliberate act at a desk. The path that
-// matters on a job site is a crew phone signing in on the field code at six in
-// the morning — that is how an account actually grows, so that is what these
-// tests mostly do.
+// Field crew are team members with their own sign-in (the separate crew app
+// and its shared code were retired in Dec 2026). Adding a field hand to the
+// team is how an account grows, so that is what these tests mostly do.
 async function crewPhone(base, ownerToken, email, name) {
-  const fc = await req(base, 'GET', '/api/field-code', undefined, ownerToken);
-  const code = fc.body && fc.body.code;
-  return req(base, 'POST', '/api/field-login', { email, code, name });
+  return req(base, 'POST', '/api/members', { name, invite: false, group: 'consultant' }, ownerToken);
 }
 const addPerson = (base, token, name) =>
   req(base, 'POST', '/api/members', { name, invite: false, group: 'owner' }, token);
@@ -84,7 +81,7 @@ const tierAt = people => TIERS[TIERS.map(t => t.fee + t.rate * (people - 1))
   const m1 = await crewPhone(BASE, a.token, a.email, 'Mike Alvarez');
   ok('the phone was let in', m1.status === 200, m1.body);
   s = await seatsOf(BASE, a.token);
-  ok('two people now', s.used === 2 && s.field === 1 && s.office === 1, s);
+  ok('two people now', s.used === 2, s);
   ok('and the bill is $44', s.total === 44, s);
   ok('one person is on the seat line', s.billed === 1 && s.seatsUSD === 15, s);
   ok('still Crew, because Company has not started paying yet', s.band === 'crew', s);
@@ -170,9 +167,9 @@ const tierAt = people => TIERS[TIERS.map(t => t.fee + t.rate * (people - 1))
   // All the way back to the baseline: the notice has to go away entirely, not
   // sit there claiming nought people joined.
   const temp = (await req(BASE, 'GET', '/api/members', undefined, b.token)).body;
-  const dev = (temp.devices || []).find(d => d.name === 'Temp Hand');
-  const delDev = await req(BASE, 'DELETE', '/api/field-code/device/' + (dev && dev.id), undefined, b.token);
-  ok('the phone comes off too', delDev.status === 200, delDev.body);
+  const dev = (temp.members || []).find(m => m.name === 'Temp Hand');
+  const delDev = await req(BASE, 'DELETE', '/api/members/' + (dev && dev.id), undefined, b.token);
+  ok('the field hand comes off too', delDev.status === 200, delDev.body);
   s = await seatsOf(BASE, b.token);
   ok('back to one person at the base price', s.used === 1 && s.total === 29, s);
   ok('and the notice is gone, not zeroed',

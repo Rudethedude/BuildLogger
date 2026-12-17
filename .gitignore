@@ -1,4 +1,4 @@
-# Build Logger — owner app, crew app and server in one repository.
+# Build Logger — the app (iOS, Android, website) and server in one repository.
 # Each app folder also has its own .gitignore from Capacitor.
 
 # Dependencies (restored with `npm ci`)

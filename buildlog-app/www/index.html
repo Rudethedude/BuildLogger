@@ -7704,34 +7704,6 @@ input[type="checkbox"], input[type="radio"] { border-radius: 4px; }
 <style id="billing-usage">
 .bill-usage { margin: 4px 0 18px; }
 .bill-usage-bar { height: 10px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
-.fieldcode-box {
-  display: flex; align-items: center; gap: 12px;
-  background: var(--sink-2); border: 1px solid var(--line);
-  border-radius: 8px; padding: 12px 14px;
-}
-.fieldcode {
-  flex: 1 1 auto; min-width: 0;
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 1.9rem; letter-spacing: 9px; color: var(--chalk);
-  font-variant-numeric: tabular-nums;
-}
-.fieldcode-url {
-  background: var(--sink-1); border: 1px solid var(--line); border-radius: 8px;
-  padding: 11px 13px; font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 0.88rem; color: var(--rebar-text); word-break: break-all;
-}
-.field-dev {
-  display: flex; align-items: center; gap: 12px;
-  padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px;
-  margin-bottom: 8px; background: var(--sink-1);
-}
-.field-dev-main { flex: 1 1 auto; min-width: 0; }
-.field-dev-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.field-dev-sub { font-size: 0.82rem; color: var(--muted); }
-.field-dev-count {
-  flex: 0 0 auto; font-size: 0.82rem; color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
 .bill-usage-fill { height: 100%; background: var(--success-fill); transition: width 0.3s; }
 .bill-usage-fill.warn { background: var(--amber-fill); }
 .bill-usage-fill.critical { background: var(--rebar); }
@@ -7898,7 +7870,6 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
 .roster tr:last-child td { border-bottom: 0; }
 .roster-owner td { padding: 12px 10px; color: var(--chalk); }
 .roster-owner .roster-mail { color: var(--fog); }
-.roster-unlisted td { padding: 10px; }
 /* A cell you type into. Flat until you touch it, so the table reads as a list
    rather than as a wall of form fields. */
 .roster-in {
@@ -8594,7 +8565,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         <div class="ld-eyebrow">Pricing</div>
         <h2 class="ld-h2">A monthly service fee, and your people get cheaper as you grow</h2>
         <p class="ld-section-sub">One rule: <strong>a seat is a person</strong> — you, the office, and
-          every hand on a crew phone. Each tier is a <strong>monthly service fee</strong> plus a rate
+          every hand in the field, each with their own sign-in. Each tier is a <strong>monthly service fee</strong> plus a rate
           for everyone after the first, and <strong>the higher the tier, the cheaper each person
           gets</strong>. That discount is the whole reason to be on it. Subs you send an upload link
           to are free, because they are not your company.</p>
@@ -8646,9 +8617,8 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
       </div>
       <p class="ld-price-footnote">You are always on the cheapest tier for your headcount — we work
         it out, not you. At 10 people Crew and Company cost the same $164, so the handover costs
-        nothing; from 11 Company is cheaper and keeps getting cheaper. A crew phone counts once no
-        matter how many times that person signs in, and a name you have not seen for 30 days stops
-        being billed on its own.</p>
+        nothing; from 11 Company is cheaper and keeps getting cheaper. A person counts once no
+        matter how many phones they sign in on, and taking someone off the team stops billing them straight away.</p>
     </div>
   </section>
 
@@ -8698,13 +8668,13 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         </details>
         <details class="ld-faq-item">
           <summary>Who counts as a user?</summary>
-          <p>Everyone in your company who uses it: you, the office, and every hand signing in on a crew phone. One rule, nothing to work out. Ten people on Crew is $6.90 each — the big names charge around twenty a head for the same thing.</p>
-          <p>A crew phone counts as <strong>one person, not one handset</strong>. Mike re-installing the app or moving to a new phone is still Mike, still one seat. A name you have not seen for 30 days gives its seat back on its own, so the hand who worked two weeks in July is not still on your bill in October.</p>
+          <p>Everyone in your company who uses it: you, the office, and every hand in the field with their own sign-in. One rule, nothing to work out. Ten people on Crew is $6.90 each — the big names charge around twenty a head for the same thing.</p>
+          <p>A seat is <strong>one person, not one handset</strong>. Mike re-installing the app or moving to a new phone is still Mike, still one seat. When someone leaves, take them off the team and the seat comes back straight away.</p>
           <p>Subs you send an upload link to are free — they are not your company, and they have no account. There is no seat count to run out of either: every person is priced on the tier you are on, and growing onto the next tier only ever makes each one cheaper.</p>
         </details>
         <details class="ld-faq-item">
-          <summary>What if a crew phone signs in and we are out of seats?</summary>
-          <p>The phone works. Nobody is turned away on a job site over a billing question — the photos matter more than the count. The office sees "1 person joined" in Billing with what the next invoice comes to, and nothing to approve.</p>
+          <summary>What if we add someone and we are out of seats?</summary>
+          <p>There is no seat limit to run out of. Add them in Team and they sign in straight away — nobody is turned away on a job site over a billing question. The office sees "1 person joined" in Billing with what the next invoice comes to, and nothing to approve.</p>
         </details>
         <details class="ld-faq-item">
           <summary>Can a sub get their own login?</summary>
@@ -9860,47 +9830,6 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
     </div>
   </div>
 </div>
-<!-- MODAL: Field Crew App -->
-<div class="modal-overlay" role="dialog" aria-modal="true" id="fieldModal" onclick="if(event.target===this)closeFieldModal()">
-  <div class="modal" style="width:560px;max-height:90vh;display:flex;flex-direction:column">
-    <div class="modal-title">Field Crew App</div>
-    <div style="flex:1;overflow-y:auto;padding-right:4px">
-      <div class="mod-row-sub" style="line-height:1.7;margin-bottom:16px">
-        Your crew installs the field app, signs in with your company email and the
-        code below, and sends photos straight from the job site. They can see
-        projects, addresses and phases — nothing else. No accounts to create.
-      </div>
-
-      <div class="crew-detail-label" style="margin-bottom:8px">Access Code</div>
-      <div class="fieldcode-box">
-        <div class="fieldcode" id="fieldCodeVal" aria-live="polite">······</div>
-        <button type="button" class="btn-secondary" id="fieldCopyBtn" onclick="copyFieldCode()">Copy</button>
-      </div>
-      <div class="msg-ok-inline" id="fieldCodeMsg" style="display:none"></div>
-
-      <div class="crew-detail-label" style="margin:22px 0 8px">Where crews sign in</div>
-      <div class="fieldcode-url" id="fieldUrl"></div>
-      <div class="mod-row-sub" style="margin-top:8px;line-height:1.7">
-        Open that on a phone and add it to the home screen, or install the packaged
-        app from the App&nbsp;Store / Play&nbsp;Store build.
-      </div>
-
-      <div class="crew-detail-label" style="margin:22px 0 8px">Phones signed in</div>
-      <div id="fieldDevices"></div>
-
-      <div class="crew-detail-label" style="margin:22px 0 8px">Lost a phone?</div>
-      <div class="mod-row-sub" style="line-height:1.7;margin-bottom:10px">
-        Changing the code signs out every crew phone at once. Photos already sent
-        stay in your projects; anything still waiting on a phone is not lost, but
-        that phone has to sign in again with the new code.
-      </div>
-      <button type="button" class="btn-cancel" onclick="rotateFieldCode()" id="fieldRotateBtn">Change the code</button>
-    </div>
-    <div class="modal-actions">
-      <button class="btn-cancel" onclick="closeFieldModal()">Close</button>
-    </div>
-  </div>
-</div>
 
 <!-- MODAL: Billing & Plan -->
 <div class="modal-overlay" role="dialog" aria-modal="true" id="billingModal" onclick="if(event.target===this)closeBillingModal()">
@@ -10678,7 +10607,7 @@ function ldRenderPricing() {
             <li>Unlimited photos, documents and jobs</li>
             <li>Punch lists, closeouts and photo logs on your letterhead</li>
             <li>Free upload links for subs — they never need an account</li>
-            <li>Crew phones on a field code, counted once each</li>
+            <li>Office and field crew in one app, one seat per person</li>
             ${r.from >= SUBS_FROM ? '<li>Priority support and done-for-you report setup</li>' : ''}
           </ul>
           <div class="ld-plan-save">${prev
@@ -11514,8 +11443,8 @@ function loadState() {
 //                        operator's own books.
 // Photos and documents are unlimited on every tier; the number in each card is
 // the video allowance, which is the only thing the quota counts.
-// A seat is one person in the company: the owner, anyone with their own
-// sign-in, and every crew phone on the field code. One rule, nothing to explain
+// A seat is one person in the company: the owner and anyone with their own
+// sign-in, office or field. One rule, nothing to explain
 // at the door. Sub accounts are the only exception — outside firms, read-only,
 // and they come in with the top tier.
 // ── Pricing: a tiered service fee, and people get cheaper as you go up ────
@@ -11595,7 +11524,7 @@ function priceFor(people, override) {
 }
 
 // What the next person costs — the number an owner actually wants before they
-// hand out a field code. At a crossover this is less than the current tier's
+// add someone to the team. At a crossover this is less than the current tier's
 // rate, because the next person moves the account onto the cheaper tier.
 function nextSeatPrice(people) {
   return priceFor((people || 1) + 1).total - priceFor(people || 1).total;
@@ -11867,112 +11796,6 @@ async function handleBillingReturn() {
   if (q === 'success') blToast('Subscription active — thanks!');
 }
 
-// ===================== FIELD CREW APP =====================
-// The code is the whole authentication story for a crew phone, so it is shown
-// in one place, copyable, and revocable from here.
-let fieldCode = { code: '', devices: [] };
-
-function openFieldModal() {
-  document.querySelector('.user-dropdown')?.classList.remove('open');
-  renderFieldModal();
-  blOpenModal('fieldModal');
-  loadFieldCode();
-}
-function closeFieldModal() { blCloseModal('fieldModal'); }
-
-async function loadFieldCode() {
-  if (!(serverMode && authToken)) { renderFieldModal(); return; }
-  try {
-    const r = await api('/api/field-code');
-    fieldCode = { code: r.code || '', devices: r.devices || [] };
-  } catch (e) {
-    fieldCode = { code: '', devices: [] };
-  }
-  renderFieldModal();
-}
-
-function fieldSignInUrl() {
-  try { return (API_BASE || location.origin) + '/field'; } catch (e) { return API_BASE + '/field'; }
-}
-
-function renderFieldModal() {
-  const codeEl = document.getElementById('fieldCodeVal');
-  const urlEl = document.getElementById('fieldUrl');
-  const devEl = document.getElementById('fieldDevices');
-  if (!codeEl) return;
-
-  if (!(serverMode && authToken)) {
-    codeEl.textContent = '——————';
-    codeEl.style.letterSpacing = '4px';
-    urlEl.textContent = 'Sign in to your BuildLogger server to use the field app.';
-    devEl.innerHTML = '';
-    return;
-  }
-
-  codeEl.textContent = fieldCode.code || '······';
-  urlEl.textContent = fieldSignInUrl();
-
-  if (!fieldCode.devices.length) {
-    devEl.innerHTML = '<div class="mod-row-sub">No crew phones signed in yet.</div>';
-    return;
-  }
-  devEl.innerHTML = fieldCode.devices.map(d => {
-    const seen = d.last_seen ? new Date(d.last_seen) : null;
-    const when = seen ? seen.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
-                        ' ' + seen.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-                      : 'never';
-    return `<div class="field-dev">
-      <div class="field-dev-main">
-        <div class="field-dev-name">${escHtml(d.name || 'Crew phone')}</div>
-        <div class="field-dev-sub">Last active ${escHtml(when)}</div>
-      </div>
-      <div class="field-dev-count">${d.photos_sent || 0} photo${d.photos_sent === 1 ? '' : 's'}</div>
-    </div>`;
-  }).join('');
-  blEnhanceA11y(devEl);
-}
-
-async function copyFieldCode() {
-  if (!fieldCode.code) return;
-  const msg = document.getElementById('fieldCodeMsg');
-  let done = false;
-  try { await navigator.clipboard.writeText(fieldCode.code); done = true; }
-  catch (e) {
-    // Clipboard API needs a secure context, and plenty of these servers run on
-    // a LAN over plain HTTP. Fall back to the old selection trick.
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = fieldCode.code;
-      ta.style.cssText = 'position:fixed;top:-1000px';
-      document.body.appendChild(ta); ta.select();
-      done = document.execCommand('copy');
-      document.body.removeChild(ta);
-    } catch (e2) {}
-  }
-  msg.textContent = done ? 'Code copied \u2713' : 'Copy it by hand: ' + fieldCode.code;
-  msg.style.display = 'block';
-  setTimeout(() => { msg.style.display = 'none'; }, 4000);
-}
-
-async function rotateFieldCode() {
-  if (!(serverMode && authToken)) { blToast('Sign in to the server first'); return; }
-  const n = fieldCode.devices.length;
-  if (!await blConfirm(n
-      ? `This signs out ${n} crew phone${n === 1 ? '' : 's'}. They will need the new code to send photos again. Continue?`
-      : 'Change the crew access code?')) return;
-  const btn = document.getElementById('fieldRotateBtn');
-  btn.disabled = true;
-  try {
-    const r = await api('/api/field-code/rotate', { method: 'POST' });
-    fieldCode = { code: r.code, devices: [] };
-    renderFieldModal();
-    blToast(r.signedOut
-      ? `New code set \u2014 ${r.signedOut} phone${r.signedOut === 1 ? '' : 's'} signed out`
-      : 'New code set');
-  } catch (e) { blToast('Could not change the code'); }
-  btn.disabled = false;
-}
-
 function openBillingModal() {
   refreshUsage();
   document.querySelector('.user-dropdown')?.classList.remove('open');
@@ -12113,7 +11936,7 @@ function renderBillingModal() {
 // server rather than guessing from each other.
 // With a server, the seat count is the server's. Without one, it is simply the
 // length of the roster — the window has to answer "how many can I add" either
-// way, and a local copy has no crew phones to reconcile.
+// way.
 function seatInfo() {
   const s = billing.seats || {};
   // On the server the headcount is the server's to know; off it, the roster
@@ -12121,11 +11944,7 @@ function seatInfo() {
   const used = (serverMode && authToken) ? (s.used || 1) : 1 + teamRoster.length;
   const p = priceFor(used);
   const band = bandOf(used);
-  // The office/field split is the server's to know. Off it, everyone on the
-  // roster is the office — there are no crew phones without a server.
-  const onServer = serverMode && authToken;
-  return { ...s, used, office: onServer ? (s.office || 0) : used,
-           field: onServer ? (s.field || 0) : 0,
+  return { ...s, used,
            billed: p.billedSeats, fee: p.fee, rate: p.rate, base: p.fee,
            seatsUSD: p.seats, total: p.total,
            lines: p.lines, perHead: p.perHead, nextSeat: nextSeatPrice(used),
@@ -12135,8 +11954,7 @@ function seatInfo() {
            saving: p.saving, below: p.below, above: p.above,
            nextTier: p.above ? p.above.tier.name : null,
            nextTierAt: p.above ? tierRange(p.tierIndex + 1).from : null,
-           subAccounts: used >= SUBS_FROM,
-           fieldWindowDays: s.fieldWindowDays || 30 };
+           subAccounts: used >= SUBS_FROM };
 }
 
 const isAccountOwner = () => (billing.youAre || 'owner') === 'owner';
@@ -12144,7 +11962,7 @@ const isAccountOwner = () => (billing.youAre || 'owner') === 'owner';
 // ── what has changed since the last invoice ───────────────────────────────
 // There is no cap to go over any more: every person is billed, so nobody can
 // be "over". What is still worth saying out loud is that the bill moved. A
-// crew phone signing in on a Tuesday raises the next invoice, and the owner
+// new team member joining on a Tuesday raises the next invoice, and the owner
 // should hear that from the app rather than from the invoice.
 function seatClock() {
   const s = seatInfo();
@@ -12185,7 +12003,6 @@ function billingSeatsHTML() {
   const s = seatInfo();
   const owner = isAccountOwner();
   const clock = seatClock();
-  const split = `${s.office || 0} in the office, ${s.field || 0} on crew phones`;
   const lines = s.lines.length
     ? s.lines.map(l => `<div class="seat-row">
         <span>${plural(l.n, 'person', 'people')} after the first<span
@@ -12209,8 +12026,8 @@ function billingSeatsHTML() {
     ${clock.added ? `<div class="seat-warn"><b>Your bill moved.</b>
       ${escHtml(seatChangeSentence(clock))} Nobody was asked to wait for the paperwork —
       take somebody off and it comes straight back down.</div>` : ''}
-    <div class="seat-line"><b>${plural(s.used, 'person', 'people')}</b> on this account —
-      ${split}. That puts you on <b>${escHtml(s.bandName)}</b>, where the next person
+    <div class="seat-line"><b>${plural(s.used, 'person', 'people')}</b> on this account.
+      That puts you on <b>${escHtml(s.bandName)}</b>, where the next person
       costs <b>$${s.nextSeat} a month</b>.</div>
     <div class="seat-bill">
       <div class="seat-row"><span>${escHtml(s.bandName)} service, including the first person</span><b>$${s.fee}</b></div>
@@ -12220,9 +12037,9 @@ function billingSeatsHTML() {
         <b>$${s.perHead.toFixed(2)} a person</b></div>
     </div>
     ${worth}
-    <div class="mod-row-sub">A seat is one person — you, the office, and every crew phone on the
-      field code. A crew phone is counted once however many times that person signs in, and a
-      name not seen for ${s.fieldWindowDays} days stops being billed. Subs on an upload link are
+    <div class="mod-row-sub">A seat is one person with a sign-in — you, the office and the field
+      crew, who all use this same app. One person is one seat however many phones they sign in on.
+      Take someone off the team and the seat comes back. Subs on an upload link are
       free and never counted.${s.subAccounts
         ? ' At your size, sub accounts for clients and inspectors are included and never counted either.'
         : ` Sub accounts for clients and inspectors come in at ${SUBS_FROM} people.`}</div>
@@ -12237,8 +12054,7 @@ function billingSeatsHTML() {
 // reach them, and what a new job gives them. Whether they also have a sign-in
 // is a property of the person, not a separate list — keeping them apart was
 // why you had to check two windows to answer one question.
-let teamData = { owner: null, members: [], unlisted: [], seats: null };
-let teamDevices = [];
+let teamData = { owner: null, members: [], seats: null };
 
 const ROSTER_GROUPS = [
   ['owner', 'Office'], ['consultant', 'Field'], ['gc', 'Sub'],
@@ -12272,8 +12088,7 @@ async function loadTeam() {
   if (!(serverMode && authToken)) { renderTeamModal(); return; }
   try {
     const r = await api('/api/members');
-    teamData = { owner: r.owner, members: r.members || [], unlisted: r.unlisted || [], seats: r.seats };
-    teamDevices = r.devices || [];
+    teamData = { owner: r.owner, members: r.members || [], seats: r.seats };
     if (r.seats) billing.seats = r.seats;
     // The server is the roster in server mode; mirror it locally so new
     // projects seed the same people whether or not the window is open.
@@ -12379,7 +12194,6 @@ function renderSeatBar() {
   const bar = document.getElementById('teamSeatBar');
   if (!bar) return null;
   const s = seatInfo();
-  const split = `${s.office || 0} on the roster, ${s.field || 0} on a crew phone only`;
   const clock = seatClock();
   // On the tier line: what you pay, and what the tier is doing for you — the
   // saving if it is already earning, otherwise where the next one starts.
@@ -12391,13 +12205,13 @@ function renderSeatBar() {
           ${escHtml(s.nextTier)} starts costing less.`
       : ` On <b>${escHtml(s.bandName)}</b>.`;
   bar.innerHTML = `<div class="billing-banner ${clock.added ? 'trial' : 'active'}">
-      <b>${plural(s.used, 'person', 'people')}</b> · ${split} · <b>$${s.total}</b> a month${
+      <b>${plural(s.used, 'person', 'people')}</b> · <b>$${s.total}</b> a month${
         clock.added ? ` — ${escHtml(seatChangeSentence(clock))}` : `, and the next person is $${s.nextSeat}.`}${
         clock.added ? '' : tier}</div>`;
 
   document.getElementById('teamFootNote').textContent = !(serverMode && authToken)
-    ? 'A seat is a person. Sign-ins and crew phones need the server — on this device the roster is who gets added to new jobs.'
-    : `Everyone on this list is billed, office or field, at $${s.rate} each on ${s.bandName}. A crew phone already here is not counted twice, and a name not seen for ${s.fieldWindowDays} days stops being billed. Subs on an upload link are free.`;
+    ? 'A seat is a person. Sign-ins need the server — on this device the roster is who gets added to new jobs.'
+    : `Everyone with a sign-in is billed, office or field, at $${s.rate} each on ${s.bandName}. Field crews sign in to this same app with their own email. Subs on an upload link are free.`;
 
   // The price of the next person goes on the button. Nobody is ever stopped,
   // so the only thing left to do is make sure the cost is not a surprise.
@@ -12443,19 +12257,6 @@ function renderTeamModal() {
             onclick="removeRosterRow('${p.id}')">✕</button></td>
     </tr>`));
 
-  (teamData.unlisted || []).forEach(c => {
-    const dev = teamDevices.find(d => (d.name_key || String(d.name || '').toLowerCase().trim()) === c.k);
-    rows.push(`<tr class="roster-row roster-unlisted">
-      <td>${escHtml(c.name || c.k)}</td>
-      <td colspan="3"><span class="roster-muted">Signed in on the crew code${
-        c.photos ? ` · ${c.photos} photo${c.photos === 1 ? '' : 's'} sent` : ''}</span></td>
-      <td><button type="button" class="roster-mini" onclick="adoptCrewPhone('${escHtml(c.name || c.k)}')">
-        Add details</button></td>
-      <td><span class="roster-muted">Phone</span></td>
-      <td>${dev ? `<button type="button" class="roster-x" aria-label="Remove ${escHtml(c.name || c.k)}"
-            onclick="removeCrewPhone(${dev.id})">✕</button>` : ''}</td>
-    </tr>`);
-  });
 
   document.getElementById('teamRosterBody').innerHTML = rows.join('');
 
@@ -12529,7 +12330,7 @@ async function addRosterRow() {
   saveState();
   renderTeamModal();
   const body = document.getElementById('teamRosterBody');
-  const input = body.querySelector('tr:nth-last-child(' + (1 + (teamData.unlisted || []).length) + ') .roster-in');
+  const input = body.querySelector('tr:last-child .roster-in');
   if (input) input.focus();
 }
 
@@ -12574,29 +12375,6 @@ async function removeRosterRow(id) {
   saveState();
   await loadTeam();
   renderBillingModal();
-}
-
-// A phone that signed in before anyone wrote the person down.
-function adoptCrewPhone(name) {
-  const row = { id: 'r-' + Date.now().toString(36), name, title: '', email: '', phone: '',
-                group: 'consultant', access: 'upload', color: '' };
-  teamRoster.push(row);
-  rebuildDefaultCrew();
-  saveState();
-  renderTeamModal();
-}
-
-async function removeCrewPhone(id) {
-  const ok = await blConfirm(
-    'They sign out straight away and the seat comes back. Photos they already sent stay on the job.',
-    { title: 'Take this phone off the crew?', okLabel: 'Remove' });
-  if (!ok) return;
-  try {
-    const r = await api(`/api/field-code/device/${id}`, { method: 'DELETE' });
-    if (r.seats) billing.seats = r.seats;
-    await loadTeam();
-    renderBillingModal();
-  } catch (e) { blToast(String(e && e.message || e) || 'Could not remove that phone'); }
 }
 
 async function toggleMember(id, off) {
@@ -21310,7 +21088,7 @@ let _invitePollTimer = null;
 //     closed app just means they are offered again;
 //   · each photo remembers which upload it came from (fromUpload), so being
 //     offered again never files it twice.
-// Location (gps "lat, lng" from the crew phone) is kept as lat/lng.
+// Location (gps "lat, lng" from the sender's phone) is kept as lat/lng.
 let _pollingUploads = false;
 async function pollInviteUploads() {
   if (!serverMode || !authToken || !_serverStateReady || isReadOnlySeat()) return;
