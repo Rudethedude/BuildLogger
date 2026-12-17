@@ -31,10 +31,13 @@ public class PhotoSharePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var urls: [URL] = []
+        var usedNames = Set<String>()
         for (index, file) in files.enumerated() {
             guard let base64 = file["data"] as? String,
                   let bytes = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { continue }
-            let name = Self.safeName(file["name"] as? String, fallback: "photo-\(index + 1).jpg")
+            // Two photos can share a name; each still gets its own file.
+            let name = Self.uniqueName(Self.safeName(file["name"] as? String, fallback: "photo-\(index + 1).jpg"),
+                                       used: &usedNames)
             let url = dir.appendingPathComponent(name)
             if (try? bytes.write(to: url)) != nil { urls.append(url) }
         }
@@ -60,6 +63,20 @@ public class PhotoSharePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             presenter.present(sheet, animated: true)
         }
+    }
+
+    /// "site.jpg", "site (2).jpg", "site (3).jpg" … so no file overwrites another.
+    private static func uniqueName(_ name: String, used: inout Set<String>) -> String {
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var candidate = name
+        var n = 2
+        while used.contains(candidate.lowercased()) {
+            candidate = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+            n += 1
+        }
+        used.insert(candidate.lowercased())
+        return candidate
     }
 
     /// A photo's name comes from the user; keep it to one plain file name.

@@ -381,11 +381,14 @@ function fmtSize(b) {
 }
 
 /* ── Session, kept on the phone ─────────────────────────────────────────── */
-var S = { token: '', name: '', company: '', projects: [], job: null, phase: null };
+// accountId is the company's id on the server. Every queued photo carries it,
+// so photos shot for one company are only ever sent to that company.
+var S = { token: '', name: '', company: '', accountId: '', projects: [], job: null, phase: null };
 try {
   S.token = localStorage.getItem('blf_token') || '';
   S.name = localStorage.getItem('blf_name') || '';
   S.company = localStorage.getItem('blf_company') || '';
+  S.accountId = localStorage.getItem('blf_account') || '';
 } catch (e) {}
 
 function saveSession() {
@@ -393,11 +396,12 @@ function saveSession() {
     localStorage.setItem('blf_token', S.token);
     localStorage.setItem('blf_name', S.name);
     localStorage.setItem('blf_company', S.company);
+    localStorage.setItem('blf_account', S.accountId);
   } catch (e) {}
 }
 function clearSession() {
-  S.token = ''; S.name = ''; S.company = ''; S.projects = [];
-  try { ['blf_token', 'blf_name', 'blf_company'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+  S.token = ''; S.name = ''; S.company = ''; S.accountId = ''; S.projects = [];
+  try { ['blf_token', 'blf_name', 'blf_company', 'blf_account'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
 }
 
 async function api(path, opts) {
@@ -448,6 +452,14 @@ function tx(mode, fn) {
 }
 var outAdd  = function (rec) { return tx('readwrite', function (s) { return s.add(rec); }); };
 var outAll  = function ()    { return tx('readonly',  function (s) { return s.getAll(); }); };
+// Only the signed-in company's photos. Ones queued for another company, or
+// before photos were tagged, stay on the phone and are never sent here.
+var outPut  = function (rec) { return tx('readwrite', function (s) { return s.put(rec); }); };
+var outMine = function () {
+  return outAll().then(function (all) {
+    return all.filter(function (it) { return S.accountId && String(it.owner) === String(S.accountId); });
+  });
+};
 var outDrop = function (id)  { return tx('readwrite', function (s) { return s.delete(id); }); };
 
 /* ── Where the phone is, for the stamp ──────────────────────────────────
@@ -681,14 +693,30 @@ async function sendClip(file, mime) {
 }
 
 var justSent = false;
+// A random id for this phone, so a batch's id (phone + its queue numbers) is
+// unique across every phone the company has.
+function deviceId() {
+  var d = '';
+  try { d = localStorage.getItem('blf_device') || ''; } catch (e) {}
+  if (!d) {
+    d = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
+      function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    try { localStorage.setItem('blf_device', d); } catch (e) {}
+  }
+  return d;
+}
+
 async function flush() {
   if (sending || !S.token) return;
   if (navigator.onLine === false) { paint(); return; }
-  var items;
-  try { items = await outAll(); } catch (e) { return; }
-  if (!items.length) { paint(); return; }
-
+  // Claimed before anything is awaited: two triggers close together (the
+  // 30-second timer and coming back online) used to both get past the check
+  // above and send the same photos twice.
   sending = true;
+  var items;
+  try { items = await outMine(); } catch (e) { sending = false; return; }
+  if (!items.length) { sending = false; paint(); return; }
+
   paint();
   // One request per job+phase, so a batch shot in one place travels together.
   var groups = {};
@@ -710,6 +738,9 @@ async function flush() {
       await api('/api/field/photos', {
         method: 'POST',
         body: JSON.stringify({
+          // The same batch sends the same id on a retry, so if the server got
+          // it but the reply was lost, it is not filed twice.
+          batchId: deviceId() + ':' + batch.map(function (b) { return b.id; }).join(','),
           projectId: batch[0].projectId,
           phaseId: batch[0].phaseId,
           photos: batch.map(function (b) {
@@ -742,7 +773,7 @@ async function flush() {
 async function paint(note) {
   var strip = el('strip'), text = el('stripText'), btn = el('stripBtn');
   var items = [];
-  try { items = await outAll(); } catch (e) {}
+  try { items = await outMine(); } catch (e) {}
   var n = items.length;
 
   // Nothing queued, nothing to report, nothing just finished: stay out of the
@@ -945,6 +976,7 @@ async function queuePicked() {
   for (var i = 0; i < picked.length; i++) {
     var it = picked[i];
     var rec = {
+      owner: S.accountId,
       projectId: S.job.id, phaseId: S.phase.id,
       name: it.name, date: it.date, bytes: it.bytes, gps: it.gps, at: Date.now(),
     };
@@ -997,7 +1029,7 @@ el('loginBtn').addEventListener('click', async function () {
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
   try {
     var r = await api('/api/field-login', { method: 'POST', body: JSON.stringify({ email: email, code: code, name: name }) });
-    S.token = r.token; S.name = r.name; S.company = r.company;
+    S.token = r.token; S.name = r.name; S.company = r.company; S.accountId = String(r.accountId || '');
     saveSession();
     await boot();
   } catch (e) {
@@ -1009,7 +1041,7 @@ el('loginBtn').addEventListener('click', async function () {
 
 el('signOut').addEventListener('click', async function () {
   var items = [];
-  try { items = await outAll(); } catch (e) {}
+  try { items = await outMine(); } catch (e) {}
   if (items.length && !confirm(items.length + ' photo' + (items.length === 1 ? ' is' : 's are') +
       ' still waiting to send. Sign out anyway? They stay on this phone.')) return;
   clearSession();
@@ -1052,10 +1084,23 @@ setInterval(function () { flush(); }, 30000);
 
 async function boot() {
   if (!S.token) { screenLogin(); paint(); return; }
+  // Signed in from before photos were tagged with their company: this session
+  // has been the same company throughout (signing out clears it), so photos it
+  // queued without a tag are this company's.
+  var claimUntagged = !S.accountId;
   try {
     var r = await api('/api/field/bootstrap');
     S.projects = r.projects || [];
     S.company = r.company || S.company;
+    S.accountId = r.accountId != null ? String(r.accountId) : S.accountId;
+    if (claimUntagged && S.accountId) {
+      try {
+        var all = await outAll();
+        for (var ci = 0; ci < all.length; ci++) {
+          if (all[ci].owner == null) { all[ci].owner = S.accountId; await outPut(all[ci]); }
+        }
+      } catch (e) { /* they stay parked; nothing is lost */ }
+    }
     S.name = r.name || S.name;
     saveSession();
     screenJobs(r.uploads && r.uploads.ok === false ? r.uploads.reason : '');

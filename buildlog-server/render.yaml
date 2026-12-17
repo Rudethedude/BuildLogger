@@ -36,6 +36,8 @@ services:
         value: /var/data       # the database (and photos, if R2 is not set)
       - key: PUBLIC_URL
         sync: false            # e.g. https://buildlogger.onrender.com or your domain
+      - key: NODE_ENV
+        value: production      # no admin is created until ADMIN_PASSWORD is set
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

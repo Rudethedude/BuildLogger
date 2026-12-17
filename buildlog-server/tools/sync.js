@@ -16,6 +16,11 @@
 
      node tools/sync.js            copy sources into every destination
      node tools/sync.js --check    report drift and exit non-zero, for CI
+     BUILDLOG_SERVER_URL=https://… node tools/sync.js --release
+                                   before a store build: refuses unless the
+                                   owner page and the crew app both point at an
+                                   https server (the crew copy is filled in
+                                   from BUILDLOG_SERVER_URL)
 
    Layout assumed (siblings):
      <root>/buildlog-server/
@@ -29,6 +34,10 @@ const path = require('path');
 const crypto = require('crypto');
 
 const CHECK = process.argv.includes('--check');
+const RELEASE = process.argv.includes('--release');
+// The deployed server, written into the crew app's packaged copy. The owner
+// page carries its own (const BUILDLOG_SERVER_URL in index.html).
+const SERVER_URL = String(process.env.BUILDLOG_SERVER_URL || '').trim().replace(/\/+$/, '');
 const SERVER = path.resolve(__dirname, '..');
 const ROOT = path.resolve(SERVER, '..');
 const APP = path.join(ROOT, 'buildlog-app');
@@ -63,7 +72,7 @@ function fieldPackaged(src) {
   // ===== SET THIS BEFORE BUILDING =====
   // The address of your BuildLogger server, e.g. 'https://app.yourcompany.com'.
   // Leave it empty only for the copy served at /field by the server itself.
-  window.BUILDLOG_API = window.BUILDLOG_API || '';
+  window.BUILDLOG_API = window.BUILDLOG_API || ${JSON.stringify(SERVER_URL).replace(/"/g, "'")};
 </script>
 <meta charset="utf-8">`);
   if (out === src) {
@@ -123,6 +132,17 @@ console.log('\nSupporting files');
   else if (p.includes('field-app')) skip(label + ' — not in this checkout');
   else bad(label + ' is missing');
 });
+
+// A store build that talks to no server runs as a local-only demo on every
+// customer's phone. --release refuses to go on until both apps have an address.
+if (RELEASE) {
+  console.log('\nRelease check');
+  const ownerUrl = (owner.match(/const BUILDLOG_SERVER_URL = '([^']*)'/) || [])[1] || '';
+  if (/^https:\/\/[^\s']+$/.test(ownerUrl)) ok('owner app server: ' + ownerUrl);
+  else bad("owner app has no https server — set const BUILDLOG_SERVER_URL in buildlog-server/public/index.html");
+  if (/^https:\/\/\S+$/.test(SERVER_URL)) ok('crew app server: ' + SERVER_URL);
+  else bad('crew app has no https server — run with BUILDLOG_SERVER_URL=https://your-server');
+}
 
 console.log('');
 if (CHECK) {

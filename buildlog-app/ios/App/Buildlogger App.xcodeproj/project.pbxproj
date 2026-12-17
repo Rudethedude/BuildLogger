@@ -90,6 +90,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 504EC3161FED79650016851F /* Build configuration list for PBXNativeTarget "Buildlogger App" */;
 			buildPhases = (
+				B10C5E4FE40000000000A001 /* Require server address (Release) */,
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
@@ -158,6 +159,29 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B10C5E4FE40000000000A001 /* Require server address (Release) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/App/public/index.html",
+			);
+			name = "Require server address (Release)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"${CONFIGURATION}\" != \"Release\" ]; then exit 0; fi\nPAGE=\"${SRCROOT}/App/public/index.html\"\nif ! grep -q \"const BUILDLOG_SERVER_URL = 'https://\" \"$PAGE\"; then\n  echo \"error: Release build refused: BUILDLOG_SERVER_URL is empty or not https in the app's page. Set it in buildlog-server/public/index.html, run node tools/sync.js --release and npx cap sync, then archive again.\"\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		504EC3001FED79650016851F /* Sources */ = {

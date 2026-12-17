@@ -46,10 +46,12 @@ public class PhotoSharePlugin extends Plugin {
 
         ArrayList<Uri> uris = new ArrayList<>();
         String authority = getContext().getPackageName() + ".fileprovider";
+        java.util.Set<String> usedNames = new java.util.HashSet<>();
         try {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject item = files.getJSONObject(i);
-                String name = safeName(item.optString("name", "photo-" + (i + 1) + ".jpg"));
+                // Two photos can share a name; each still gets its own file.
+                String name = uniqueName(safeName(item.optString("name", "photo-" + (i + 1) + ".jpg")), usedNames);
                 byte[] bytes = Base64.decode(item.optString("data", ""), Base64.DEFAULT);
                 File out = new File(dir, name);
                 try (FileOutputStream fos = new FileOutputStream(out)) {
@@ -84,6 +86,19 @@ public class PhotoSharePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("shared", uris.size());
         call.resolve(ret);
+    }
+
+    // "site.jpg", "site (2).jpg", "site (3).jpg" … so no file overwrites another.
+    private static String uniqueName(String name, java.util.Set<String> used) {
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        String candidate = name;
+        for (int n = 2; used.contains(candidate.toLowerCase(java.util.Locale.ROOT)); n++) {
+            candidate = base + " (" + n + ")" + ext;
+        }
+        used.add(candidate.toLowerCase(java.util.Locale.ROOT));
+        return candidate;
     }
 
     // A photo's name comes from the user; keep it to one plain file name.

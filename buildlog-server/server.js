@@ -189,6 +189,22 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_member_acct ON members(account_id);
 `);
 try { db.exec(`ALTER TABLE sessions ADD COLUMN member_id INTEGER`); } catch (e) {}
+// Work a deleted account still owes the outside world: a Stripe subscription
+// to cancel, photo files to remove. Kept until it is confirmed done (no
+// foreign key — the account is already gone).
+db.exec(`CREATE TABLE IF NOT EXISTS pending_cleanup (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,              -- 'stripe-cancel' (ref = subscription id) | 'blobs' (ref = account id)
+  ref TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_try TEXT,
+  last_error TEXT
+)`);
+// A crew batch's own id, so a resend after a lost reply is recognised, not stored twice.
+try { db.exec(`ALTER TABLE invite_uploads ADD COLUMN batch_key TEXT`); } catch (e) {}
+try { db.exec(`CREATE INDEX IF NOT EXISTS invite_uploads_batch ON invite_uploads(account_id, batch_key)`); } catch (e) {}
 // One roster, so a person is a person: what they do, how to reach them, and
 // what new jobs give them. The old Default Crew list lived only in the browser;
 // these columns are where it moved to.
@@ -224,16 +240,35 @@ const APP_VERSION = (() => {
 })();
 
 // ── Admin bootstrap: ensure one admin account exists ────────────────────────
+// The password is never printed: server logs are kept and readable by anyone
+// with access to the host's dashboard. A live server (NODE_ENV=production)
+// creates no admin until ADMIN_PASSWORD is set. A development machine gets a
+// random one, written to a file only this user can read.
 (function ensureAdmin() {
   const admin = db.prepare(`SELECT id FROM accounts WHERE role='admin' LIMIT 1`).get();
   if (admin) return;
   const email = process.env.ADMIN_EMAIL || 'admin@buildlog.local';
-  const password = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
+  let password = process.env.ADMIN_PASSWORD || '';
+  if (!password && process.env.NODE_ENV === 'production') {
+    console.warn('No admin account: set ADMIN_EMAIL and ADMIN_PASSWORD, then restart.');
+    return;
+  }
+  if (password && password.length < 12) {
+    console.warn('ADMIN_PASSWORD must be at least 12 characters — no admin account created.');
+    return;
+  }
+  const generated = !password;
+  if (generated) password = crypto.randomBytes(12).toString('base64url');
   db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at) VALUES (?,?,?,?,?,?)`)
     .run('BuildLog HQ', 'Administrator', email, bcrypt.hashSync(password, 10), 'admin', now());
-  const msg = `BuildLog admin credentials\n==========================\nEmail:    ${email}\nPassword: ${password}\n\nLog in at /admin — change this password after first login.\n`;
-  fs.writeFileSync(path.join(DATA_DIR, 'ADMIN_CREDENTIALS.txt'), msg);
-  console.log('\n' + msg);
+  if (generated) {
+    const file = path.join(DATA_DIR, 'ADMIN_CREDENTIALS.txt');
+    fs.writeFileSync(file, `Email:    ${email}\nPassword: ${password}\n\nDelete this file after signing in at /admin and changing the password.\n`, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch (e) {}
+    console.log(`Admin account ${email} created; its password is in ${file} (readable only by this user).`);
+  } else {
+    console.log(`Admin account ${email} created with the password from ADMIN_PASSWORD.`);
+  }
 })();
 
 // ── App setup ────────────────────────────────────────────────────────────────
@@ -423,11 +458,31 @@ function createSession(accountId, scope = 'full', memberId = null) {
   return token;
 }
 
+// A session nobody has used for this long is ended. Office sign-ins are
+// checked often; a crew phone may sit in a truck between jobs, so it gets longer.
+const SESSION_IDLE_DAYS = { full: 30, field: 90 };
+
+// Ends every session belonging to one person: the owner's own sign-ins, or one
+// team member's. Crew phones (scope 'field') are devices, not this person, and
+// are disconnected from the Team window instead. keepToken survives, so
+// changing a password doesn't sign you out of the device you did it on.
+function endSessionsFor(accountId, memberId, keepToken) {
+  const sql = memberId
+    ? `DELETE FROM sessions WHERE member_id=? AND token<>?`
+    : `DELETE FROM sessions WHERE account_id=? AND member_id IS NULL AND scope='full' AND token<>?`;
+  return db.prepare(sql).run(memberId || accountId, keepToken || '').changes;
+}
+
 function auth(req, res, next) {
   const token = (req.headers.authorization || '').replace(/^Bearer /, '');
   if (!token) return res.status(401).json({ error: 'Not signed in' });
   const sess = db.prepare(`SELECT * FROM sessions WHERE token=?`).get(token);
   if (!sess) return res.status(401).json({ error: 'Session expired — sign in again' });
+  const idleDays = SESSION_IDLE_DAYS[sess.scope] || SESSION_IDLE_DAYS.full;
+  if (Date.now() - Date.parse(sess.last_seen) > idleDays * 86400000) {
+    db.prepare(`DELETE FROM sessions WHERE token=?`).run(token);
+    return res.status(401).json({ error: 'Session expired — sign in again' });
+  }
   const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(sess.account_id);
   if (!acct) return res.status(401).json({ error: 'Account not found' });
   db.prepare(`UPDATE sessions SET last_seen=? WHERE token=?`).run(now(), token);
@@ -476,14 +531,16 @@ function canWrite(req, res, next) {
 // one account's blobs and nothing else — the worst a leaked one buys is a few
 // minutes of access to files the holder was already being shown.
 const MEDIA_TOKEN_TTL_MS = 10 * 60 * 1000;
-const mediaTokens = new Map();   // token -> { accountId, expires }
+const mediaTokens = new Map();   // token -> { accountId, memberId, expires }
 
-function issueMediaToken(accountId) {
+// memberId travels with the token so a sub account's video links are held to
+// the same projects its own sign-in is.
+function issueMediaToken(accountId, memberId) {
   // Opportunistic sweep; this map only ever holds a few minutes of tokens.
   const t = Date.now();
   for (const [k, v] of mediaTokens) if (v.expires <= t) mediaTokens.delete(k);
   const token = crypto.randomBytes(24).toString('base64url');
-  mediaTokens.set(token, { accountId, expires: t + MEDIA_TOKEN_TTL_MS });
+  mediaTokens.set(token, { accountId, memberId: memberId || null, expires: t + MEDIA_TOKEN_TTL_MS });
   return { token, expiresIn: Math.floor(MEDIA_TOKEN_TTL_MS / 1000) };
 }
 
@@ -491,7 +548,14 @@ function mediaTokenAccount(token) {
   const rec = mediaTokens.get(String(token || ''));
   if (!rec) return null;
   if (rec.expires <= Date.now()) { mediaTokens.delete(token); return null; }
-  return db.prepare(`SELECT * FROM accounts WHERE id=?`).get(rec.accountId) || null;
+  const account = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(rec.accountId);
+  if (!account) return null;
+  let member = null;
+  if (rec.memberId) {
+    member = db.prepare(`SELECT * FROM members WHERE id=? AND account_id=? AND disabled=0`).get(rec.memberId, account.id);
+    if (!member) return null;          // removed or turned off since the token was issued
+  }
+  return { account, member };
 }
 
 // Bearer token as usual, or a media token in the query string. Only mounted on
@@ -499,9 +563,11 @@ function mediaTokenAccount(token) {
 function authOrMediaToken(req, res, next) {
   const mt = req.query && req.query.mt;
   if (mt) {
-    const acct = mediaTokenAccount(mt);
-    if (!acct) return res.status(401).json({ error: 'Link expired' });
-    req.account = acct;
+    const hit = mediaTokenAccount(mt);
+    if (!hit) return res.status(401).json({ error: 'Link expired' });
+    req.account = hit.account;
+    req.member = hit.member;
+    req.role = hit.member ? hit.member.role : 'owner';
     req.scope = 'media';
     return next();
   }
@@ -514,8 +580,13 @@ function fullOnly(req, res, next) {
   next();
 }
 
+// The admin company's own owner sign-in, and nothing else. Checking only the
+// company's role let anyone added to that company's team inherit cross-customer
+// administration (password resets, account deletion).
 function adminOnly(req, res, next) {
-  if (req.account.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
+  if (req.account.role !== 'admin' || req.member || req.scope !== 'full') {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
   next();
 }
 
@@ -620,6 +691,12 @@ app.post('/api/logout', auth, fullOnly, (req, res) => {
   res.json({ ok: true });
 });
 
+// "Sign out of all sessions": every device this person is signed in on.
+app.post('/api/logout-all', auth, fullOnly, (req, res) => {
+  const ended = endSessionsFor(req.account.id, req.member && req.member.id, null);
+  res.json({ ok: true, ended });
+});
+
 app.get('/api/me', auth, (req, res) => res.json({
   user: req.member ? publicMember(req.account, req.member) : publicUser(req.account),
 }));
@@ -635,7 +712,9 @@ app.post('/api/change-password', auth, fullOnly, (req, res) => {
   const next = bcrypt.hashSync(newPassword, 10);
   if (req.member) db.prepare(`UPDATE members SET pass_hash=? WHERE id=?`).run(next, req.member.id);
   else db.prepare(`UPDATE accounts SET pass_hash=? WHERE id=?`).run(next, req.account.id);
-  res.json({ ok: true });
+  // Whoever knew the old password is signed out everywhere but here.
+  const ended = endSessionsFor(req.account.id, req.member && req.member.id, req.token);
+  res.json({ ok: true, signedOutElsewhere: ended });
 });
 
 // ── Team: the people who can sign in ─────────────────────────────────────────
@@ -891,6 +970,35 @@ function stateForSub(state, member) {
   };
 }
 
+// Every stored file a set of projects refers to: any *blobId field (photos,
+// videos, documents) and photos placed in saved report pages (data-blob="…").
+function blobIdsInProjects(projects) {
+  const ids = new Set();
+  const walk = v => {
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (v && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (/blobid$/i.test(k) && typeof x === 'string') ids.add(x); else walk(x);
+      }
+      return;
+    }
+    if (typeof v === 'string' && v.includes('data-blob="')) {
+      v.replace(/data-blob="([A-Za-z0-9_-]+)"/g, (m, id) => { ids.add(id); return m; });
+    }
+  };
+  walk(projects);
+  return ids;
+}
+
+// The files a sub account may read: only those in the projects it was given.
+// The project list was already filtered (stateForSub); the files have to be
+// too, or any file id — guessable from a shared report — opened anything.
+function subBlobIds(accountId, member) {
+  const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(accountId);
+  const state = row ? JSON.parse(row.data) : {};
+  return blobIdsInProjects(stateForSub(state || {}, member).projects);
+}
+
 app.get('/api/state', auth, fullOnly, (req, res) => {
   const row = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(req.account.id);
   let data = row ? JSON.parse(row.data) : null;
@@ -949,6 +1057,18 @@ function mergeState(server, incoming) {
   if (!server) return incoming;
   const out = { ...server, ...incoming };
   out.projects = mergeProjects(server.projects, incoming.projects);
+  // Lists of the company's own settings: both sides' entries survive a
+  // conflict (matched by id), rather than the last device to save winning.
+  ['reportTemplates', 'reportClauses', 'projectFolders', 'globalContacts'].forEach(k => {
+    if (!Array.isArray(server[k]) || !Array.isArray(incoming[k])) return;
+    const seen = new Set(), list = [];
+    incoming[k].concat(server[k]).forEach(x => {
+      const id = (x && (x.id || x.email || x.name)) || JSON.stringify(x).slice(0, 80);
+      if (seen.has(id)) return;
+      seen.add(id); list.push(x);
+    });
+    out[k] = list;
+  });
   if (server.trash || incoming.trash) {
     out.trash = {};
     ['photos', 'phases', 'projects'].forEach(k => {
@@ -1815,7 +1935,7 @@ app.get('/api/usage', auth, fullOnly, (req, res) => {
 
 // Buying or releasing 100 GB blocks. Releasing is refused while the account is
 // already using more than the smaller quota would allow.
-app.post('/api/storage-blocks', auth, fullOnly, async (req, res) => {
+app.post('/api/storage-blocks', auth, fullOnly, ownerOnly, async (req, res) => {
   const want = Math.max(0, Math.min(500, parseInt(req.body && req.body.blocks, 10) || 0));
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
   const newLimit = (PLAN_VIDEO[a.plan] || PLAN_VIDEO.crew) + want * STORAGE_BLOCK;
@@ -1846,27 +1966,42 @@ app.post('/api/storage-blocks', auth, fullOnly, async (req, res) => {
   res.json({ ok: true, blocks: want, ...quotaState(req.account.id) });
 });
 
-// Photos removed in the app leave their blobs behind. This sweeps anything the
-// saved state no longer references, which is what makes "export and delete to
-// free space" actually free space.
-app.post('/api/blobs/sweep', auth, fullOnly, async (req, res) => {
+// Photos removed in the app leave their blobs behind. This sweeps anything
+// nothing could still need, which is what makes "export and delete to free
+// space" actually free space. A file is kept if anything refers to it:
+//   · the saved data, searched all the way down — projects, documents, saved
+//     reports' photos, and deleted projects and phases still in the trash;
+//   · crew and upload-link batches not yet filed into the projects (a crew
+//     video is stored before its batch is filed);
+//   · restore points, so restoring one never brings back photos with no file;
+//   · share links that still work, so a client's copy of a report keeps its photos.
+// Anything uploaded in the last SWEEP_GRACE_DAYS is kept too: a photo's file
+// goes up before the save that mentions it, and that save may be on its way.
+const SWEEP_GRACE_DAYS = Number(process.env.SWEEP_GRACE_DAYS || 7);   // tests set 0
+function blobIdsStillNeeded(accountId, state) {
+  const keep = blobIdsInProjects(state || {});
+  const addFrom = json => { try { blobIdsInProjects(JSON.parse(json)).forEach(id => keep.add(id)); } catch (e) {} };
+  db.prepare(`SELECT payload FROM invite_uploads WHERE account_id=? AND applied=0`).all(accountId)
+    .forEach(r => addFrom(r.payload));
+  db.prepare(`SELECT data FROM snapshots WHERE account_id=?`).all(accountId).forEach(r => addFrom(r.data));
+  db.prepare(`SELECT blob_ids FROM shares WHERE account_id=? AND revoked=0`).all(accountId).forEach(r => {
+    try { (JSON.parse(r.blob_ids) || []).forEach(id => keep.add(String(id))); } catch (e) {}
+  });
+  return keep;
+}
+
+app.post('/api/blobs/sweep', auth, fullOnly, canWrite, async (req, res) => {
   const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(req.account.id);
   if (!row) return res.json({ ok: true, removed: 0, freed: 0, skipped: 'no state saved yet' });
   let state = null;
   try { state = JSON.parse(row.data); } catch (e) { return res.status(400).json({ error: 'State unreadable' }); }
 
-  const keep = new Set();
-  const walkPhotos = list => (list || []).forEach(x => { if (x && x.blobId) keep.add(x.blobId); });
-  (state.projects || []).forEach(p => {
-    (p.phases || []).forEach(ph => walkPhotos(ph.photos));
-    walkPhotos(p.documents);
-  });
-  ['photos', 'phases', 'projects'].forEach(k => walkPhotos((state.trash || {})[k]));
-
-  const rows = db.prepare(`SELECT id, bytes FROM blobs WHERE account_id=?`).all(req.account.id);
+  const keep = blobIdsStillNeeded(req.account.id, state);
+  const cutoff = new Date(Date.now() - SWEEP_GRACE_DAYS * 86400000).toISOString();
+  const rows = db.prepare(`SELECT id, bytes, created_at FROM blobs WHERE account_id=?`).all(req.account.id);
   let removed = 0, freed = 0;
   for (const b of rows) {
-    if (keep.has(b.id)) continue;
+    if (keep.has(b.id) || !(b.created_at < cutoff)) continue;
     await blobStore.del(req.account.id, b.id);
     db.prepare(`DELETE FROM blobs WHERE account_id=? AND id=?`).run(req.account.id, b.id);
     removed++; freed += b.bytes || 0;
@@ -1947,14 +2082,22 @@ const blobStore = {
     try { fs.unlinkSync(blobPath(accountId, id)); } catch (e) {}
   },
 
+  // Removes every file of an account, then checks: true only when nothing of
+  // it is left in R2 or on disk. A false answer is queued and retried
+  // (pending_cleanup), so private photos never quietly outlive the account.
   async delAccount(accountId) {
+    let clean = true;
     if (r2) {
       try {
         const keys = await r2.list(`blobs/${accountId}/`);
-        for (const k of keys) { try { await r2.del(k); } catch (e) {} }
-      } catch (e) { console.error('R2 cleanup failed for account', accountId, '-', e.message); }
+        for (const k of keys) { try { await r2.del(k); } catch (e) { clean = false; } }
+        if ((await r2.list(`blobs/${accountId}/`)).length) clean = false;
+      } catch (e) { clean = false; console.error('R2 cleanup failed for account', accountId, '-', e.message); }
     }
-    try { fs.rmSync(path.join(BLOB_DIR, String(accountId)), { recursive: true, force: true }); } catch (e) {}
+    const dir = path.join(BLOB_DIR, String(accountId));
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    if (fs.existsSync(dir)) clean = false;
+    return clean;
   },
 };
 
@@ -2122,7 +2265,9 @@ app.get('/api/health', async (req, res) => {
 
 app.get('/api/blobs', auth, fullOnly, (req, res) => {
   const rows = db.prepare(`SELECT id FROM blobs WHERE account_id=?`).all(req.account.id);
-  res.json({ ids: rows.map(r => r.id) });
+  let ids = rows.map(r => r.id);
+  if (req.role === 'sub') { const ok = subBlobIds(req.account.id, req.member); ids = ids.filter(id => ok.has(id)); }
+  res.json({ ids });
 });
 
 // ── What may be stored, and how big ─────────────────────────────────────────
@@ -2236,7 +2381,7 @@ app.post('/api/blob', auth, fullOnly, canWrite, async (req, res) => {
 
 // Hand the page a short-lived token it can put in a <video src>.
 app.get('/api/media-token', auth, fullOnly, (req, res) => {
-  res.json(issueMediaToken(req.account.id));
+  res.json(issueMediaToken(req.account.id, req.member && req.member.id));
 });
 
 // `fullOnly` is deliberately absent: a media token carries scope 'media', which
@@ -2248,6 +2393,10 @@ app.get('/api/blob/:id', authOrMediaToken, async (req, res) => {
   const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
   const row = db.prepare(`SELECT mime FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, id);
   if (!row) return res.status(404).json({ error: 'Not found' });
+  // Same answer as a missing file, so a sub can't tell which ids exist.
+  if (req.role === 'sub' && !subBlobIds(req.account.id, req.member).has(id)) {
+    return res.status(404).json({ error: 'Not found' });
+  }
   let buf;
   try {
     buf = await blobStore.get(req.account.id, id);
@@ -2450,7 +2599,7 @@ app.post('/api/invites', auth, fullOnly, canWrite, async (req, res) => {
   res.json({ ok: true, token, link, emailed, expiresAt });
 });
 
-app.get('/api/invites', auth, fullOnly, (req, res) => {
+app.get('/api/invites', auth, fullOnly, canWrite, (req, res) => {
   const rows = db.prepare(
     `SELECT id, email, name, project_id, project_name, phase_id, phase_name, expires_at, created_at, revoked, used_count
        FROM invites WHERE account_id=? AND token NOT LIKE 'field-crew:%'
@@ -2458,7 +2607,7 @@ app.get('/api/invites', auth, fullOnly, (req, res) => {
   res.json({ invites: rows });
 });
 
-app.post('/api/invites/:id/revoke', auth, fullOnly, (req, res) => {
+app.post('/api/invites/:id/revoke', auth, fullOnly, canWrite, (req, res) => {
   db.prepare(`UPDATE invites SET revoked=1 WHERE account_id=? AND id=?`).run(req.account.id, Number(req.params.id));
   res.json({ ok: true });
 });
@@ -2568,14 +2717,14 @@ app.post('/api/reports/share', auth, fullOnly, canWrite, (req, res) => {
 
 // Every link this account has out, so the app can show what has been opened
 // and what has been approved.
-app.get('/api/shares', auth, fullOnly, (req, res) => {
+app.get('/api/shares', auth, fullOnly, canWrite, (req, res) => {
   const rows = db.prepare(`SELECT * FROM shares WHERE account_id=? AND revoked=0
                            ORDER BY created_at DESC LIMIT 500`).all(req.account.id);
   const origin = originOf(req);
   res.json({ shares: rows.map(r => sharePublic(r, origin)) });
 });
 
-app.post('/api/shares/:token/revoke', auth, fullOnly, (req, res) => {
+app.post('/api/shares/:token/revoke', auth, fullOnly, canWrite, (req, res) => {
   const t = String(req.params.token || '');
   const row = db.prepare(`SELECT * FROM shares WHERE token=? AND account_id=?`)
     .get(t, req.account.id);
@@ -2701,7 +2850,7 @@ app.post('/api/invite/:token/photos', (req, res) => {
 });
 
 // ── App side: pull uploads in, acknowledge once merged ───────────────────────
-app.get('/api/invite-uploads', auth, fullOnly, (req, res) => {
+app.get('/api/invite-uploads', auth, fullOnly, canWrite, (req, res) => {
   const rows = db.prepare(
     `SELECT id, payload, created_at FROM invite_uploads
       WHERE account_id=? AND applied=0 ORDER BY id ASC LIMIT 20`).all(req.account.id);
@@ -2714,7 +2863,7 @@ app.get('/api/invite-uploads', auth, fullOnly, (req, res) => {
   res.json({ uploads });
 });
 
-app.post('/api/invite-uploads/ack', auth, fullOnly, (req, res) => {
+app.post('/api/invite-uploads/ack', auth, fullOnly, canWrite, (req, res) => {
   const ids = ((req.body && req.body.ids) || []).filter(n => Number.isInteger(n));
   if (ids.length) {
     const q = db.prepare(`UPDATE invite_uploads SET applied=1 WHERE account_id=? AND id=?`);
@@ -2785,7 +2934,7 @@ function fieldOnly(req, res, next) {
 }
 
 // The office app: show the code, see the phones using it, and cut them all off.
-app.get('/api/field-code', auth, fullOnly, (req, res) => {
+app.get('/api/field-code', auth, fullOnly, canWrite, (req, res) => {
   const devices = db.prepare(
     `SELECT id, name, name_key, created_at, last_seen, photos_sent FROM field_devices
       WHERE account_id=? ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 60`)
@@ -2814,7 +2963,7 @@ app.delete('/api/field-code/device/:id', auth, fullOnly, ownerOnly, (req, res) =
 });
 
 // Rotating signs out every crew phone at once — the point of having it.
-app.post('/api/field-code/rotate', auth, fullOnly, (req, res) => {
+app.post('/api/field-code/rotate', auth, fullOnly, ownerOnly, (req, res) => {
   const code = newFieldCode();
   db.prepare(`UPDATE accounts SET field_code=? WHERE id=?`).run(code, req.account.id);
   const tokens = db.prepare(`SELECT token FROM field_devices WHERE account_id=?`).all(req.account.id);
@@ -2862,7 +3011,8 @@ app.post('/api/field-login', (req, res) => {
   if (seats.over > 0) {
     console.log(`Account ${acct.id} is ${seats.over} over its ${seats.owned} seats (field sign-in: ${name})`);
   }
-  res.json({ token, company: acct.company, name, seatsOver: seats.over });
+  // accountId lets the crew app keep each company's unsent photos apart.
+  res.json({ token, company: acct.company, accountId: acct.id, name, seatsOver: seats.over });
 });
 
 // Everything a phone needs to choose where a photo goes. Deliberately no photo
@@ -2897,6 +3047,7 @@ app.get('/api/field/bootstrap', auth, fieldOnly, (req, res) => {
 
   res.json({
     company: req.account.company,
+    accountId: req.account.id,
     name: (dev && dev.name) || '',
     projects,
     uploads: uploadsAllowed(req.account),
@@ -2949,14 +3100,21 @@ app.post('/api/field/photos', auth, fieldOnly, (req, res) => {
     return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
   }
 
-  // Quota is the office account's, so a crew phone cannot push it over.
-  const q = quotaState(req.account.id);
-  if (q.full) {
-    return res.status(507).json({ error: 'The company storage is full — photos are saved on this phone until there is room.' });
-  }
+  // No storage check here. Photos are unlimited on every plan, and the quota
+  // counts video only — and each clip in this batch was already stored, and
+  // checked against the video allowance, when it was uploaded on its own
+  // (storeBlob). Checking again here only ever turned away ordinary photos
+  // once the video allowance was used up.
 
-  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at) VALUES (?,?,?,?)`)
-    .run(req.account.id, fieldInviteId(req.account.id), payload, now());
+  // The phone sends the same batchId when it retries. If this batch already
+  // arrived (the reply was lost on a bad connection), say so and store nothing.
+  const batchKey = String(b.batchId || '').slice(0, 200);
+  if (batchKey && db.prepare(`SELECT id FROM invite_uploads WHERE account_id=? AND batch_key=?`)
+                    .get(req.account.id, batchKey)) {
+    return res.json({ ok: true, received: clean.length, duplicate: true });
+  }
+  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at, batch_key) VALUES (?,?,?,?,?)`)
+    .run(req.account.id, fieldInviteId(req.account.id), payload, now(), batchKey || null);
   if (dev) {
     db.prepare(`UPDATE field_devices SET photos_sent = photos_sent + ?, last_seen = ? WHERE id = ?`)
       .run(clean.length, now(), dev.id);
@@ -3044,10 +3202,13 @@ async function purgeAccount(id) {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
   if (!a) return false;
   if (stripeReady() && a.stripe_sub_id) {
-    try { await stripe.subscriptions.cancel(a.stripe_sub_id); }
-    catch (e) { console.warn(`Stripe cancel on delete failed for account ${id}:`, e.message); }
+    const done = await cancelStripeSub(a.stripe_sub_id);
+    if (done !== true) {
+      // The account is still deleted, as asked; the cancellation is owed and retried.
+      queueCleanup('stripe-cancel', a.stripe_sub_id, `account ${id} <${a.email}>`, done);
+    }
   }
-  await blobStore.delAccount(id);
+  if (!(await blobStore.delAccount(id))) queueCleanup('blobs', String(id), `account ${id} <${a.email}>`, 'files left after delete');
   db.exec('BEGIN');
   try {
     for (const t of ACCOUNT_TABLES) db.prepare(`DELETE FROM ${t} WHERE account_id=?`).run(id);
@@ -3056,6 +3217,49 @@ async function purgeAccount(id) {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return true;
 }
+
+// true when the subscription is cancelled (or Stripe has no record of it);
+// otherwise the error message.
+async function cancelStripeSub(subId) {
+  try {
+    const sub = await stripe.subscriptions.retrieve(subId);
+    if (sub.status === 'canceled') return true;
+    await stripe.subscriptions.cancel(subId);
+    return true;
+  } catch (e) {
+    if (e && e.code === 'resource_missing') return true;
+    return String((e && e.message) || e);
+  }
+}
+
+function queueCleanup(kind, ref, detail, error) {
+  db.prepare(`INSERT INTO pending_cleanup (kind, ref, detail, created_at, attempts, last_try, last_error)
+              VALUES (?,?,?,?,1,?,?)`).run(kind, String(ref), detail || '', now(), now(), String(error || ''));
+  console.error(`Cleanup owed (${kind} ${ref}, ${detail}): ${error} — will retry`);
+}
+
+// Hourly, and once shortly after start: everything still owed is tried again
+// and removed from the list only when it is confirmed done.
+async function retryPendingCleanup() {
+  let rows = [];
+  try { rows = db.prepare(`SELECT * FROM pending_cleanup ORDER BY id`).all(); } catch (e) { return; }
+  for (const r of rows) {
+    let result;
+    if (r.kind === 'stripe-cancel') result = stripeReady() ? await cancelStripeSub(r.ref) : 'Stripe not configured';
+    else if (r.kind === 'blobs') result = (await blobStore.delAccount(Number(r.ref))) ? true : 'files still present';
+    else result = true;
+    if (result === true) {
+      db.prepare(`DELETE FROM pending_cleanup WHERE id=?`).run(r.id);
+      console.log(`Cleanup done: ${r.kind} ${r.ref} (${r.detail})`);
+    } else {
+      db.prepare(`UPDATE pending_cleanup SET attempts=attempts+1, last_try=?, last_error=? WHERE id=?`)
+        .run(now(), String(result), r.id);
+    }
+  }
+}
+const _cleanupRetry = setInterval(() => { retryPendingCleanup().catch(() => {}); }, 60 * 60 * 1000);
+if (_cleanupRetry.unref) _cleanupRetry.unref();
+setTimeout(() => { retryPendingCleanup().catch(() => {}); }, 60 * 1000).unref?.();
 
 app.delete('/api/admin/accounts/:id', auth, fullOnly, adminOnly, async (req, res) => {
   const id = Number(req.params.id);
@@ -3105,9 +3309,12 @@ async function sweepSeatNotices() {
       if (now <= was) continue;
       // One note per change, not one a day until the invoice.
       if (a.people_notified_at && Date.parse(a.people_notified_at) >= Date.parse(a.people_added_since)) continue;
-      await sendSeatChangeEmail(a, now - was, priceFor(was).total, priceFor(now).total);
-      db.prepare(`UPDATE accounts SET people_notified_at=? WHERE id=?`)
-        .run(new Date().toISOString(), a.id);
+      // Marked as told only once the email actually went: a failed send (or no
+      // email service yet) is tried again on the next daily pass.
+      if (await sendSeatChangeEmail(a, now - was, priceFor(was).total, priceFor(now).total)) {
+        db.prepare(`UPDATE accounts SET people_notified_at=? WHERE id=?`)
+          .run(new Date().toISOString(), a.id);
+      }
     } catch (e) { /* next account */ }
   }
 }

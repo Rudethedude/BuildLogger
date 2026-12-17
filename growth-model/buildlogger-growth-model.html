@@ -477,7 +477,10 @@ function run(over) {
   return { assumptions: a, rows };
 }
 
-const ceiling = a => a.newPerMonth / (a.churnPct / 100);
+// Where the customer count levels off: signups ÷ churn. That only holds when
+// signups are flat — with signup growth above zero the book keeps climbing and
+// there is no fixed ceiling, so this returns null and nothing draws one.
+const ceiling = a => (a.signupGrowthPct > 0 || !(a.churnPct > 0)) ? null : a.newPerMonth / (a.churnPct / 100);
 
 /* ── the two structures this one replaced ───────────────────────────────────
    Kept so the shipped curve can be checked against what it replaced on the
@@ -571,7 +574,7 @@ function breakEven(rows, monthly, a) {
   const last = rows[rows.length - 1];
   const per = last.netMRR / last.customers;
   return { month: null, customers: Math.ceil(monthly / per),
-           reachable: ceiling(a) * per >= monthly };
+           reachable: ceiling(a) == null ? true : ceiling(a) * per >= monthly };
 }
 
 function unitEconomics(rows, a) {
@@ -789,7 +792,7 @@ function drawCustomers(rows, a) {
   const W = 900, H = 260, L = 56, R = 70, T = 16, B = 34;
   const iw = W - L - R, ih = H - T - B;
   const cap = ceiling(a);
-  const max = Math.max(cap, ...rows.map(r => r.customers)) * 1.1;
+  const max = Math.max(cap || 0, ...rows.map(r => r.customers)) * 1.1;
   const ticks = niceTicks(max);
   const top = ticks[ticks.length - 1];
   const y = v => T + ih - (v / top) * ih;
@@ -797,7 +800,7 @@ function drawCustomers(rows, a) {
   let s = '';
   for (const t of ticks) s += `<line class="gl" x1="${L}" y1="${y(t).toFixed(1)}" x2="${W - R}" y2="${y(t).toFixed(1)}"/>
     <text class="ax" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">${num(t)}</text>`;
-  s += `<line x1="${L}" y1="${y(cap).toFixed(1)}" x2="${W - R}" y2="${y(cap).toFixed(1)}"
+  if (cap != null) s += `<line x1="${L}" y1="${y(cap).toFixed(1)}" x2="${W - R}" y2="${y(cap).toFixed(1)}"
         stroke="var(--series-2)" stroke-width="2" stroke-dasharray="5 4"/>
         <text class="dlab" x="${W - R + 6}" y="${(y(cap) + 4).toFixed(1)}" fill="var(--series-2)">${num(Math.round(cap))}</text>
         <text class="ax" x="${W - R + 6}" y="${(y(cap) + 17).toFixed(1)}">ceiling</text>`;
@@ -826,7 +829,7 @@ function drawCustomers(rows, a) {
         <div class="r"><span><i style="background:var(--series-1)"></i>Customers</span><b>${num(Math.round(r.customers))}</b></div>
         <div class="r"><span>People using it</span><b>${num(Math.round(r.heads))}</b></div>
         <div class="r"><span>Seats billed</span><b>${num(Math.round(r.seatsBilled))}</b></div>
-        <div class="r"><span>Share of ceiling</span><b>${(r.customers / cap * 100).toFixed(0)}%</b></div>`, ev);
+        ${cap != null ? `<div class="r"><span>Share of ceiling</span><b>${(r.customers / cap * 100).toFixed(0)}%</b></div>` : ''}`, ev);
     });
     el.addEventListener('mouseleave', hideTip);
   });
@@ -1231,8 +1234,12 @@ function render() {
 
   const seatShare = last.seatRev / last.grossMRR * 100;
   $('#statsNote').innerHTML =
-    `At ${A.newPerMonth} signups a month and ${A.churnPct}% churn the book levels off at
-     <b>${num(Math.round(cap))} customers</b>. By month 36, <b>${seatShare.toFixed(1)}%</b> of revenue
+    (cap != null
+      ? `At ${A.newPerMonth} signups a month and ${A.churnPct}% churn the book levels off at
+     <b>${num(Math.round(cap))} customers</b>.`
+      : `With signups growing ${A.signupGrowthPct}% a month the book has no ceiling: it reaches
+     <b>${num(Math.round(last.customers))} customers</b> by month ${last.month} and is still climbing.`) +
+    ` By month 36, <b>${seatShare.toFixed(1)}%</b> of revenue
      is extra seats and <b>${(last.storageRev / last.grossMRR * 100).toFixed(1)}%</b> is storage —
      money that arrives without anyone selling anything.
      At $${A.cac} to win a customer, payback is <b>${u.paybackMonths.toFixed(1)} months</b>
