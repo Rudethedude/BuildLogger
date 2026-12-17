@@ -13551,14 +13551,28 @@ function mapsLinksHTML(address, compact) {
 function renderChecklist() {
   const p = proj(); if (!p) return '';
   const ph = p.phases.find(x => x.id === activePhaseId);
+  // The same phase chips as an open list, so a phase can be picked right here
+  // (and on a phone, from the phase picker) without leaving the Checklist tab.
+  const phasePills = sel => fsPillsHTML('Phases',
+    p.phases.map(x => ({
+      key: x.id,
+      label: x.name,
+      count: (x.items || []).filter(i => i.status !== 'done').length,
+      title: `${(x.items || []).length} item${(x.items || []).length !== 1 ? 's' : ''} on ${x.name}`,
+      selected: x.id === sel,
+      onclick: `switchPhase('${x.id}')`,
+    })));
   if (!ph) {
     return `<div class="lib"><div class="lib-pane lib-center">
       ${fsHeaderHTML({
         crumbs: [{ label: 'All projects', onclick: 'goToProjects()' }, { label: p.name }],
         title: 'Checklist',
         tabs: wsTabsHTML(),
+        pills: p.phases.length ? phasePills(null) : '',
       })}
-      <div class="lib-empty" style="padding:28px 20px">Pick a phase to see its checklist.</div>
+      <div class="lib-empty" style="padding:28px 20px">${p.phases.length
+        ? 'Pick a phase to see its checklist.'
+        : 'This job has no phases yet — add one from the Photos tab.'}</div>
     </div></div>`;
   }
   ensurePhaseFields(ph);
@@ -13626,15 +13640,7 @@ function renderChecklist() {
             ? `<button type="button" class="fs-act primary" onclick="addItemAndFocus('${ph.id}')">+ Add item</button>`
             : ''}<button type="button" class="fs-act" onclick="openPhaseReport('${ph.id}')"
                         title="Build a printable report for ${escHtml(ph.name)}">${ICON_PRINT} Report</button>`,
-          pills: fsPillsHTML('Phases',
-            p.phases.map(x => ({
-              key: x.id,
-              label: x.name,
-              count: (x.items || []).filter(i => i.status !== 'done').length,
-              title: `${(x.items || []).length} item${(x.items || []).length !== 1 ? 's' : ''} on ${x.name}`,
-              selected: x.id === ph.id,
-              onclick: `switchPhase('${x.id}')`,
-            }))),
+          pills: phasePills(ph.id),
         })}
         <div class="lib-scroll">
           ${items.length
@@ -20071,6 +20077,16 @@ function switchPhase(id) {
   clearSelection();
   libSelPhotoIdx = null;
   activePhaseId = id;
+  // In Checklist (or Reports / Documents) picking a phase — from the phase
+  // chips, the phone's phase picker or the folder tree — stays in that tab.
+  // Drawing the Photos view here is what threw people back to Photos every
+  // time they moved to another phase to add checklist items.
+  if (detailWorkspace !== 'photos') {
+    renderDetail();
+    fsRenderSidebarTree();
+    syncFolderDrawer();
+    return;
+  }
   renderTabs();
   renderPhase();
   // The phase you picked is a folder in the tree, so the tree has to light it.
@@ -22978,7 +22994,11 @@ function fsPillsHTML(label, items, trailing) {
 // other, so both are always rendered.
 function fsPickHTML(label, items, trailing) {
   if (!items.length) return '';
-  const sel = items.find(it => it.selected) || items[0];
+  // Nothing chosen yet (a checklist before a phase is picked): say so, rather
+  // than showing the first choice as if it were picked — which also made that
+  // first choice impossible to select, since picking it changed nothing.
+  const none = !items.some(it => it.selected);
+  const sel = none ? { label: 'Choose…' } : items.find(it => it.selected);
   const esc = v => String(v).replace(/'/g, "\\'");
   return `<div class="fs-pick">
     <label class="fs-pick-btn">
@@ -22988,6 +23008,7 @@ function fsPickHTML(label, items, trailing) {
       <svg class="fs-pick-chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
            stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       <select class="fs-pick-select" aria-label="${escHtml(label)}" onchange="fsPick(this)">
+        ${none ? `<option value="" selected disabled>Choose…</option>` : ''}
         ${items.map(it => `<option value="${escHtml(it.key)}" data-run="${escHtml(it.onclick)}"
                   ${it === sel ? 'selected' : ''}>${escHtml(it.label)}${it.count != null ? ` (${it.count})` : ''}</option>`).join('')}
       </select>
