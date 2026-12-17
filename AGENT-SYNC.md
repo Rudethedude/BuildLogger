@@ -139,3 +139,4 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   `buildlog-app/AGENTS.md` first, review-only unless asked, one source page,
   syntax-check, both platforms, log + commit + push when done. No code changes.
 
+- 2026-12-16 · Mac/Codex · Verified GitHub access and all four project folders on main. No code changes or platform follow-up.
