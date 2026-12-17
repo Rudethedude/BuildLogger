@@ -1,7 +1,8 @@
 # Agent sync log — read this first, update it last
 
-Every Claude session on Build Logger reads this file before starting work and
-adds a line to the **Log** when it finishes. This covers:
+Every AI session on Build Logger (Claude or Codex) reads this file before
+starting work and adds a line to the **Log** when it finishes. Claude finds its
+instructions in `CLAUDE.md`, Codex and other agents in `AGENTS.md`. This covers:
 
 | Session | Machine | Where its own transcript lives (not in git) |
 |---|---|---|
@@ -9,6 +10,7 @@ adds a line to the **Log** when it finishes. This covers:
 | Claude in Android Studio | Mac | `~/.claude/projects/-Users-rudykim-Desktop-BuildLogger-buildlog-app-android/*.jsonl` |
 | Claude desktop / Claude Code | Mac | `~/.claude/projects/-Users-rudykim-Desktop-BuildLogger*/` |
 | Any Claude session | PC | `%USERPROFILE%\.claude\projects\...` on the PC |
+| OpenAI Codex (CLI or cloud) | Mac / GitHub | Codex's own history; reads root `AGENTS.md` |
 
 Transcripts and memories stay on the machine that made them. **This file, in
 git, is the only thing every session on every machine shares.** Anything
@@ -132,4 +134,8 @@ Newest last. One line each: `date · machine/session · what changed · follow-u
   blank app. Crew app page doesn't use `?.`, left at the default. Both apps
   build; Android checked on BuildLog_Test. Not yet run on an iOS 15
   simulator or an Android 7 emulator.
+- 2026-12-16 · Mac/Xcode · added root `AGENTS.md` so OpenAI Codex (and other
+  AGENTS.md readers) get the same rules as `CLAUDE.md`: read this log and
+  `buildlog-app/AGENTS.md` first, review-only unless asked, one source page,
+  syntax-check, both platforms, log + commit + push when done. No code changes.
 
