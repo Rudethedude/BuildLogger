@@ -408,7 +408,9 @@ async function api(path, opts) {
   opts = opts || {};
   var headers = opts.headers || {};
   if (opts.body) headers['Content-Type'] = 'application/json';
-  if (S.token) headers.Authorization = 'Bearer ' + S.token;
+  // opts.token pins a request to the sign-in that started it (see flush).
+  var tok = opts.token || S.token;
+  if (tok) headers.Authorization = 'Bearer ' + tok;
   var res = await fetch(API + path, { method: opts.method || 'GET', headers: headers, body: opts.body });
   var data = null;
   try { data = await res.json(); } catch (e) {}
@@ -669,7 +671,7 @@ async function blobIdOf(file) {
   return hex.slice(0, 32);
 }
 
-async function sendClip(file, mime) {
+async function sendClip(file, mime, token) {
   var id = await blobIdOf(file);
   // API, not a bare '/api': in the installed crew app a relative address
   // points inside the app, and the clip would never reach the server.
@@ -678,7 +680,7 @@ async function sendClip(file, mime) {
     headers: {
       'Content-Type': 'application/octet-stream',
       'X-Blob-Mime': mime || file.type || 'video/mp4',
-      'Authorization': 'Bearer ' + S.token,
+      'Authorization': 'Bearer ' + (token || S.token),
     },
     body: file,
   });
@@ -713,34 +715,58 @@ async function flush() {
   // 30-second timer and coming back online) used to both get past the check
   // above and send the same photos twice.
   sending = true;
+  // The whole run belongs to the sign-in it started under: its token, its
+  // company. If someone signs out or another company signs in while it is
+  // sending, it stops — nothing is sent with the new sign-in's credentials.
+  var token = S.token, acct = S.accountId;
+  var still = function () { return S.token === token && S.accountId === acct; };
   var items;
   try { items = await outMine(); } catch (e) { sending = false; return; }
+  if (!still()) { sending = false; return; }
   if (!items.length) { sending = false; paint(); return; }
 
   paint();
-  // One request per job+phase, so a batch shot in one place travels together.
-  var groups = {};
+  // A batch is fixed the first time it is sent: its photos are stamped with
+  // the batch id and saved, and every retry sends exactly those photos under
+  // that id. Photos taken later go in a new batch, so a lost reply followed by
+  // a resend is always recognised by the office and never filed twice.
+  var batches = {}, fresh = {};
   items.forEach(function (it) {
-    var k = it.projectId + '|' + (it.phaseId || '');
-    (groups[k] = groups[k] || []).push(it);
+    if (it.batchId) (batches[it.batchId] = batches[it.batchId] || []).push(it);
+    else {
+      var k = it.projectId + '|' + (it.phaseId || '');   // one job+phase per batch
+      (fresh[k] = fresh[k] || []).push(it);
+    }
   });
+  try {
+    for (var fk in fresh) {
+      var list = fresh[fk];
+      for (var at = 0; at < list.length; at += 12) {
+        var chunk = list.slice(at, at + 12);
+        var bid = deviceId() + ':' + Date.now().toString(36) + ':' + chunk.map(function (b) { return b.id; }).join(',');
+        for (var ci = 0; ci < chunk.length; ci++) { chunk[ci].batchId = bid; await outPut(chunk[ci]); }
+        batches[bid] = chunk;
+      }
+    }
+  } catch (e) { sending = false; paint(e.message); return; }
 
-  for (var k in groups) {
-    var batch = groups[k].slice(0, 12);
+  for (var k in batches) {
+    var batch = batches[k];
     try {
       // Clips go up on their own first, as raw bytes. Only once the file is
       // stored does the record that points at it get sent — so the office can
       // never end up with a video entry whose video is not there.
       for (var vi = 0; vi < batch.length; vi++) {
         if (batch[vi].kind !== 'video' || batch[vi].blobId) continue;
-        batch[vi].blobId = await sendClip(batch[vi].file, batch[vi].mime);
+        batch[vi].blobId = await sendClip(batch[vi].file, batch[vi].mime, token);
+        if (!still()) { sending = false; return; }
+        await outPut(batch[vi]);           // a resend doesn't upload the clip again
       }
       await api('/api/field/photos', {
         method: 'POST',
+        token: token,
         body: JSON.stringify({
-          // The same batch sends the same id on a retry, so if the server got
-          // it but the reply was lost, it is not filed twice.
-          batchId: deviceId() + ':' + batch.map(function (b) { return b.id; }).join(','),
+          batchId: k,
           projectId: batch[0].projectId,
           phaseId: batch[0].phaseId,
           photos: batch.map(function (b) {
@@ -755,8 +781,12 @@ async function flush() {
           }),
         }),
       });
+      // Sent: these are filed with the company they were queued for, so they
+      // come off the phone even if the sign-in changed while the reply came back.
       for (var i = 0; i < batch.length; i++) { await outDrop(batch[i].id); }
+      if (!still()) { sending = false; return; }
     } catch (e) {
+      if (!still()) { sending = false; return; }   // a different sign-in now; not its error
       if (e.status === 401) { signedOut(); sending = false; return; }
       // 402 (subscription lapsed) and 507 (company storage full) are both
       // "hold on to these" — the photos stay on the phone rather than vanish.
@@ -1006,6 +1036,30 @@ async function queuePicked() {
 }
 
 /* ── Wiring ─────────────────────────────────────────────────────────────── */
+// Photos queued before they were tagged with a company can't be traced to
+// one, so they are never sent on their own. The person is asked, once per
+// sign-in; only on a yes are they sent to the company signed in now. A no
+// leaves them on the phone for whichever company they belong to.
+var _untaggedAsked = '';
+async function offerUntagged() {
+  if (!S.accountId || _untaggedAsked === S.token) return;
+  var all;
+  try { all = await outAll(); } catch (e) { return; }
+  var loose = all.filter(function (it) { return it.owner == null; });
+  if (!loose.length) return;
+  _untaggedAsked = S.token;
+  var n = loose.length, acct = S.accountId;
+  var yes = window.confirm(n + ' photo' + (n === 1 ? ' was' : 's were') + ' left on this phone from before an update. ' +
+    'Send ' + (n === 1 ? 'it' : 'them') + ' to ' + (S.company || 'this company') + '?\n\n' +
+    'Only say yes if you took ' + (n === 1 ? 'it' : 'them') + ' for ' + (S.company || 'this company') + '.');
+  if (!yes || S.accountId !== acct) return;
+  try {
+    for (var i = 0; i < loose.length; i++) { loose[i].owner = acct; await outPut(loose[i]); }
+  } catch (e) {}
+  paint();
+  flush();
+}
+
 function signedOut() {
   clearSession();
   screenLogin();
@@ -1084,25 +1138,14 @@ setInterval(function () { flush(); }, 30000);
 
 async function boot() {
   if (!S.token) { screenLogin(); paint(); return; }
-  // Signed in from before photos were tagged with their company: this session
-  // has been the same company throughout (signing out clears it), so photos it
-  // queued without a tag are this company's.
-  var claimUntagged = !S.accountId;
   try {
     var r = await api('/api/field/bootstrap');
     S.projects = r.projects || [];
     S.company = r.company || S.company;
     S.accountId = r.accountId != null ? String(r.accountId) : S.accountId;
-    if (claimUntagged && S.accountId) {
-      try {
-        var all = await outAll();
-        for (var ci = 0; ci < all.length; ci++) {
-          if (all[ci].owner == null) { all[ci].owner = S.accountId; await outPut(all[ci]); }
-        }
-      } catch (e) { /* they stay parked; nothing is lost */ }
-    }
     S.name = r.name || S.name;
     saveSession();
+    offerUntagged();
     screenJobs(r.uploads && r.uploads.ok === false ? r.uploads.reason : '');
   } catch (e) {
     if (e.status === 401 || e.status === 403) { signedOut(); paint(); return; }

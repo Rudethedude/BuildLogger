@@ -74,6 +74,10 @@ const join = async (joinUrl, password) =>
   ok('6 · ...or see the crew code', (await req('GET', '/api/field-code', undefined, subTok)).status === 403);
   ok('6 · ...or mark crew uploads received', (await req('POST', '/api/invite-uploads/ack', { ids: [] }, subTok)).status === 403);
   ok('6 · ...or start the storage clean-up', (await req('POST', '/api/blobs/sweep', {}, subTok)).status === 403);
+  const rawUp = await fetch(`${BASE}/api/blob/subRaw/raw`, { method: 'POST',
+    headers: { Authorization: 'Bearer ' + subTok, 'Content-Type': 'application/octet-stream', 'X-Blob-Mime': 'video/mp4' },
+    body: Buffer.from('clip') });
+  ok('6 · ...or upload a raw file', rawUp.status === 403, rawUp.status);
 
   section('2 · a sub reads only files in its own projects');
   const ids = (await req('GET', '/api/blobs', undefined, subTok)).body.ids || [];
@@ -103,6 +107,24 @@ const join = async (joinUrl, password) =>
     ok('...or reset a customer\'s password', (await req('POST', '/api/admin/accounts/2/reset-password', {}, helperTok)).status === 403);
   } else {
     console.log('  · admin checks skipped (set DATA_DIR to the server\'s data folder)');
+  }
+
+  section('13 · deleting an account with a subscription always leaves a cancellation owed');
+  // Billing is not configured on a test server, so the cancellation cannot be
+  // made now: it must be recorded to retry, not skipped.
+  if (dataDir && fs.existsSync(path.join(dataDir, 'buildlog.db'))) {
+    const { DatabaseSync } = require('node:sqlite');
+    const gone = (await req('POST', '/api/signup', { company: 'Leaving Co', name: 'L',
+                   email: mail('leaving'), password: 'pw123456' })).body;
+    const sdb = new DatabaseSync(path.join(dataDir, 'buildlog.db'));
+    sdb.prepare(`UPDATE accounts SET stripe_sub_id=? WHERE id=?`).run('sub_test_' + stamp, gone.user.id);
+    const del = await req('POST', '/api/account/delete', { password: 'pw123456' }, gone.token);
+    ok('the account is deleted', del.status === 200, del.body);
+    const owed = sdb.prepare(`SELECT * FROM pending_cleanup WHERE kind='stripe-cancel' AND ref=?`).get('sub_test_' + stamp);
+    ok('the subscription cancellation is queued to retry', !!owed, owed);
+    sdb.close();
+  } else {
+    console.log('  · cancellation check skipped (set DATA_DIR)');
   }
 
   section('7 · the admin password is never in the server log');

@@ -2334,7 +2334,7 @@ function fullOrField(req, res, next) {
 }
 
 app.post('/api/blob/:id/raw',
-  auth, fullOrField,
+  auth, fullOrField, canWrite,
   express.raw({ type: () => true, limit: VIDEO_MAX_BYTES + 1024 * 1024 }),
   async (req, res) => {
     const allowed = uploadsAllowed(req.account);
@@ -3201,8 +3201,10 @@ const ACCOUNT_TABLES = ['sessions', 'snapshots', 'states', 'blobs', 'shares',
 async function purgeAccount(id) {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
   if (!a) return false;
-  if (stripeReady() && a.stripe_sub_id) {
-    const done = await cancelStripeSub(a.stripe_sub_id);
+  // Any subscription on file is cancelled, or the debt is recorded — even when
+  // the prices are not configured (or the key is missing) right now.
+  if (a.stripe_sub_id) {
+    const done = stripe ? await cancelStripeSub(a.stripe_sub_id) : 'Stripe key not configured';
     if (done !== true) {
       // The account is still deleted, as asked; the cancellation is owed and retried.
       queueCleanup('stripe-cancel', a.stripe_sub_id, `account ${id} <${a.email}>`, done);
@@ -3245,7 +3247,7 @@ async function retryPendingCleanup() {
   try { rows = db.prepare(`SELECT * FROM pending_cleanup ORDER BY id`).all(); } catch (e) { return; }
   for (const r of rows) {
     let result;
-    if (r.kind === 'stripe-cancel') result = stripeReady() ? await cancelStripeSub(r.ref) : 'Stripe not configured';
+    if (r.kind === 'stripe-cancel') result = stripe ? await cancelStripeSub(r.ref) : 'Stripe key not configured';
     else if (r.kind === 'blobs') result = (await blobStore.delAccount(Number(r.ref))) ? true : 'files still present';
     else result = true;
     if (result === true) {

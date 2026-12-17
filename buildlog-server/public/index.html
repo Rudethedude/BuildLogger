@@ -10246,26 +10246,66 @@ function localPassHash(salt, password) {
   for (let i = 0; i < 2000; i++) h = sha256Hex(salt + h);
   return h;
 }
-function setLocalPassword(user, password) {
-  user.salt = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+// Passwords of local-only accounts are stored as PBKDF2-SHA256 (the browser's
+// own WebCrypto, a standard password KDF) with a random salt. localPassHash
+// above is the older home-made scheme: still read so those accounts can sign
+// in, and replaced with PBKDF2 the first time they do. It is also the fallback
+// where WebCrypto is missing (a page opened from a file on some browsers).
+const LOCAL_KDF = 'pbkdf2-sha256';
+const LOCAL_KDF_ITER = 310000;
+const hasWebCryptoKdf = () => !!(window.crypto && crypto.subtle && window.TextEncoder);
+async function pbkdf2Hex(salt, password, iterations) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(salt), iterations, hash: 'SHA-256' }, key, 256);
+  return Array.from(new Uint8Array(bits), b => b.toString(16).padStart(2, '0')).join('');
+}
+function newLocalSalt() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
+// Synchronous, for the one place that cannot wait (migrating a plaintext
+// password while a saved copy is being read); upgraded at the next sign-in.
+function setLegacyLocalPassword(user, password) {
+  user.salt = newLocalSalt();
   user.passHash = localPassHash(user.salt, password);
+  delete user.kdf; delete user.iter;
   delete user.password;
 }
-function checkLocalPassword(user, password) {
-  if (user.passHash) return localPassHash(user.salt || '', password) === user.passHash;
+async function setLocalPassword(user, password) {
+  if (!hasWebCryptoKdf()) { setLegacyLocalPassword(user, password); return; }
+  user.salt = newLocalSalt();
+  user.passHash = await pbkdf2Hex(user.salt, password, LOCAL_KDF_ITER);
+  user.kdf = LOCAL_KDF;
+  user.iter = LOCAL_KDF_ITER;
+  delete user.password;
+}
+async function checkLocalPassword(user, password) {
+  if (user.passHash) {
+    if (user.kdf === LOCAL_KDF) {
+      if (!hasWebCryptoKdf()) return false;
+      return (await pbkdf2Hex(user.salt || '', password, user.iter || LOCAL_KDF_ITER)) === user.passHash;
+    }
+    const ok = localPassHash(user.salt || '', password) === user.passHash;
+    if (ok && hasWebCryptoKdf()) {          // old scheme: move it to PBKDF2 now
+      try { await setLocalPassword(user, password); saveState(); } catch (e) {}
+    }
+    return ok;
+  }
   return user.password === password;      // the built-in demo accounts
 }
 
-function doLogin() {
+async function doLogin() {
   // Until the server check has answered, nobody knows yet which accounts apply.
   if (!_serverDetectionDone) return serverDetected().then(() => doLogin());
   if (serverMode) return serverLogin();
   const uVal = document.getElementById('loginUser').value.trim().toLowerCase();
   const pVal = document.getElementById('loginPass').value;
   // Match by id OR by email prefix
-  const user = USERS.find(x =>
-    (x.id === uVal || x.email === uVal || x.email.split('@')[0] === uVal) && checkLocalPassword(x, pVal)
-  );
+  let user = null;
+  for (const x of USERS) {
+    if ((x.id === uVal || x.email === uVal || x.email.split('@')[0] === uVal) && await checkLocalPassword(x, pVal)) { user = x; break; }
+  }
   if (!user) {
     document.getElementById('loginError').style.display = 'block';
     document.getElementById('loginPass').value = '';
@@ -10700,7 +10740,7 @@ function togglePasswordVisibility(inputId, btn) {
   btn.title = shown ? 'Hide password' : 'Show password';
 }
 
-function createAccount() {
+async function createAccount() {
   const name  = document.getElementById('signupName').value.trim();
   const email   = document.getElementById('signupEmail').value.trim().toLowerCase();
   const company = document.getElementById('signupCompany').value.trim();
@@ -10745,7 +10785,7 @@ function createAccount() {
   const color  = colors[USERS.length % colors.length];
   const id     = 'u-' + Date.now();
   const newUser = { id, name, email, company, role, color };
-  setLocalPassword(newUser, pass);
+  await setLocalPassword(newUser, pass);
   USERS.push(newUser);
 
   // Add as a member to every existing project's matching role group,
@@ -10994,7 +11034,7 @@ function saveAccountSettings() {
   renderUserPill();
 }
 
-function saveSecuritySettings() {
+async function saveSecuritySettings() {
   const errEl  = document.getElementById('securityError');
   const succEl = document.getElementById('securitySuccess');
   errEl.style.display  = 'none';
@@ -11007,7 +11047,7 @@ function saveSecuritySettings() {
     errEl.style.display = 'block'; return;
   }
   const record = USERS.find(x => x.id === currentUser.id);
-  if (!record || !checkLocalPassword(record, cur)) {
+  if (!record || !(await checkLocalPassword(record, cur))) {
     errEl.textContent = 'Current password is incorrect.';
     errEl.style.display = 'block'; return;
   }
@@ -11015,7 +11055,7 @@ function saveSecuritySettings() {
     errEl.textContent = 'New passwords do not match.';
     errEl.style.display = 'block'; return;
   }
-  if (record.passHash) setLocalPassword(record, next);
+  if (record.passHash) { await setLocalPassword(record, next); saveState(); }
   else { record.password = next; currentUser.password = next; }   // a built-in demo account, never saved
   bioUpdateSavedPassword(currentUser.email, next);
   document.getElementById('secCurrentPass').value = '';
@@ -11439,7 +11479,7 @@ function applyState(s) {
   if (Array.isArray(s.USERS_extra)) s.USERS_extra.forEach(u => {
     if (USERS.find(x => x.email === u.email)) return;
     // Saved before passwords were hashed: hash it now; the next save drops it.
-    if (u.password && !u.passHash) setLocalPassword(u, u.password);
+    if (u.password && !u.passHash) setLegacyLocalPassword(u, u.password);
     USERS.push(u);
   });
 }
@@ -11598,7 +11638,10 @@ function curve() {
 }
 const planById = id => TIERS.find(t => t.id === id) || TIERS[0];
 
-let billing = {
+// A fresh billing record — what a workspace starts from before an account's
+// own arrives, so one account's plan, card or subscription never shows (or is
+// saved) under another.
+const defaultBilling = () => ({
   // `plan` is no longer chosen — it is the tier the headcount lands the account
   // on, kept here only so the storage limits and the sub-account gate have
   // something to read. Nothing writes it but the seat count.
@@ -11612,7 +11655,8 @@ let billing = {
   subscription: { id: null, status: null, periodEnd: null, cancelAtPeriodEnd: false, live: false },
   uploads: { ok: true },
   stripe: { configured: false, publishableKey: '', pricing: null, storagePrice: 5 },
-};
+});
+let billing = defaultBilling();
 const stripeOn = () => !!(billing.stripe && billing.stripe.configured);
 let _billingBusy = false;
 
@@ -12974,6 +13018,19 @@ let _saveInFlight = false;
 // then nothing is uploaded: whatever is in memory may be the previous user's,
 // or the demo projects, and saving it would put it in this account.
 let _serverStateReady = false;
+// Bumped whenever the signed-in account changes (sign-in, sign-out). Every
+// piece of server work notes the number it started under and, when its answer
+// arrives, drops it if the number has moved: a save, pull, crew-photo check or
+// photo upload begun for one account must never land in the next one.
+let _sessionGen = 0;
+function newSessionGen() {
+  _sessionGen++;
+  _saveInFlight = false;
+  // Declared further down the page; harmless if this ever runs before them.
+  try { _pollingUploads = false; } catch (e) {}
+  try { _blPushing = false; } catch (e) {}
+  return _sessionGen;
+}
 
 // Empties every piece of company data held in memory (projects, trash,
 // contacts, folders, templates, clauses, roster). Used when a server account
@@ -12993,6 +13050,8 @@ function clearWorkspace() {
   libStatuses = LIB_STATUS_DEFAULTS.map(x => ({ ...x }));
   libDocCats = ['Contract', 'Permit', 'Insurance', 'Plans', 'Inspection', 'File', 'Other'];
   stampExports = true;
+  billing = defaultBilling();
+  try { blStorageFull = false; blBillingPaused = false; } catch (e) {}
   try { clearSelection(); } catch (e) {}
   try { ensureFolders(); ensureClauses(); ensureTemplates(); } catch (e) {}
 }
@@ -13022,10 +13081,12 @@ async function pushServerState() {
   if (_saveInFlight) { scheduleServerSave(); return; }
   const body = serverPayload();
   if (body === _lastSynced) return;   // nothing new since the server last had it
+  const gen = _sessionGen;
   _saveInFlight = true;
   try {
     const r = await api('/api/state', { method: 'PUT',
       body: body.slice(0, -1) + ',"__merge":true,"__base":' + JSON.stringify(serverVersion) + '}' });
+    if (gen !== _sessionGen) return;   // signed out / another account since: not ours to apply
     _syncStatus = 'synced';
     if (r.merged && r.state) {
       // Another device saved in between and the server folded both together.
@@ -13046,8 +13107,8 @@ async function pushServerState() {
       serverVersion = r.savedAt || serverVersion;
       _lastSynced = body;
     }
-  } catch (e) { _syncStatus = 'offline'; }
-  finally { _saveInFlight = false; }
+  } catch (e) { if (gen === _sessionGen) _syncStatus = 'offline'; }
+  finally { if (gen === _sessionGen) _saveInFlight = false; }
 }
 
 // Replace the shared data with the server's and redraw whatever is on screen.
@@ -13069,8 +13130,10 @@ async function pullServerState() {
   if (document.hidden || document.querySelector('.modal-overlay.open')) return;
   const ae = document.activeElement;
   if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+  const gen = _sessionGen;
   let r;
   try { r = await api('/api/state'); } catch (e) { return; }
+  if (gen !== _sessionGen) return;
   if (!r || !r.data || !r.updatedAt || r.updatedAt === serverVersion) return;
   if (_saveInFlight || serverPayload() !== _lastSynced) return;
   serverVersion = r.updatedAt;
@@ -13104,10 +13167,12 @@ async function serverEnterApp(user, opts) {
                   isAdmin: user.role === 'admin',
                   company: user.company, color: seat === 'sub' ? '#6b7a8f' : '#e8500a',
                   accountId: user.id };
+  const gen = newSessionGen();
   serverVersion = null;
   _lastSynced = null;
   _serverStateReady = false;
   clearTimeout(_serverSaveTimer);
+  stopInvitePolling();
   // Settings this account made on this device before settings were synced
   // (they lived only here). Taken along only when the saved copy is provably
   // this account's: tagged with it, or an unbroken session from before tags.
@@ -13123,11 +13188,14 @@ async function serverEnterApp(user, opts) {
   let r;
   try { r = await api('/api/state'); }
   catch (e) {
+    if (gen !== _sessionGen) return;   // someone else has signed in since
     // Without this account's own data there is nothing safe to show or save.
     currentUser = null;
     setAuthToken(null);
     throw new Error('Could not load your account — check the connection and try again.');
   }
+  // Signed out, or a different account signed in, while this was loading.
+  if (gen !== _sessionGen) return;
   if (r.data) {
     applyState(r.data);
     serverVersion = r.updatedAt || null;
@@ -13143,6 +13211,8 @@ async function serverEnterApp(user, opts) {
   // Photos this account took on this device and hadn't uploaded yet.
   _outboxOwner = user.id;
   loadOutbox();
+  // Photos from before they were tagged to a company: offered, never assumed.
+  if (!isReadOnlySeat()) setTimeout(() => offerUnownedPhotos(gen), 1500);
   // After the state, never before: the document that just arrived was written
   // by whoever saved last.
   billing.youAre = seat === 'owner' ? 'owner' : seat;
@@ -13197,10 +13267,11 @@ function serverLogout() {
   // Nothing of this account stays behind for whoever signs in next on this
   // device: not in memory, not in the device's saved copy. The server has it.
   clearTimeout(_serverSaveTimer);
+  saveOutbox();               // its unsent photos stay parked under its own name
+  newSessionGen();            // anything still on its way for this account is dropped
   _serverStateReady = false;
   serverVersion = null;
   _lastSynced = null;
-  saveOutbox();               // its unsent photos stay parked under its own name
   _outboxOwner = null;
   blOutbox = [];
   try { updateOutboxBadge(); } catch (e) {}
@@ -13279,30 +13350,84 @@ async function importAllData() {
     const file = input.files[0]; if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
-      try {
-        const s = JSON.parse(reader.result);
-        if (s.app !== 'BuildLogger' && s.app !== 'BuildLog') { blToast('That file doesn\'t look like a BuildLogger backup.'); return; }
-        if (!await blConfirm('Replace ALL current data with this backup from ' + (s.exportedAt ? fmtDate(s.exportedAt.split('T')[0]) : 'unknown date') + '?')) return;
-        const picked = { projects: s.projects, trash: s.trash, globalContacts: s.globalContacts };
-        SHARED_SETTINGS.concat(['teamRoster']).forEach(k => { if (s[k] !== undefined) picked[k] = s[k]; });
-        applyState(picked);
-        let restored = 0;
-        for (const [id, url] of Object.entries(s.media || {})) {
-          try {
-            await blobPut(id, await (await fetch(url)).blob());
-            if (serverMode && authToken) queueBlobUpload(id);
-            restored++;
-          } catch (e) {}
-        }
-        ensureAllPhaseFields();
-        saveState();
-        goToProjects();
-        blToast('Backup restored ✓' + (restored ? ` (${restored} file${restored !== 1 ? 's' : ''})` : ''));
-      } catch (e) { blToast('Could not read that file — is it a valid BuildLogger backup?'); }
+      let s;
+      try { s = JSON.parse(reader.result); }
+      catch (e) { blToast('Could not read that file — is it a valid BuildLogger backup?'); return; }
+      try { await restoreBackup(s); }
+      catch (e) { blToast('That backup could not be restored — your data is unchanged.', 'error'); }
     };
     reader.readAsText(file);
   };
   input.click();
+}
+// Staged so a bad or partial backup never leaves the account half-replaced:
+// every file is decoded and checked first, the person is told what is missing,
+// the files are stored, and only then is the data swapped — with the current
+// data kept to put back if that fails.
+async function restoreBackup(s) {
+  if (s.app !== 'BuildLogger' && s.app !== 'BuildLog') { blToast('That file doesn\'t look like a BuildLogger backup.'); return; }
+  if (!Array.isArray(s.projects)) { blToast('That backup has no projects in it — nothing was changed.'); return; }
+  // 1 · Stage: decode every file in the backup before touching anything.
+  const picked = { projects: s.projects,
+                   trash: s.trash || { photos: [], phases: [], projects: [] },
+                   globalContacts: Array.isArray(s.globalContacts) ? s.globalContacts : [] };
+  SHARED_SETTINGS.concat(['teamRoster']).forEach(k => { if (s[k] !== undefined) picked[k] = s[k]; });
+  const staged = new Map();
+  let unreadable = 0;
+  for (const [id, url] of Object.entries(s.media || {})) {
+    if (!/^[A-Za-z0-9_-]+$/.test(id) || typeof url !== 'string' || !url.startsWith('data:')) { unreadable++; continue; }
+    try {
+      const b = await (await fetch(url)).blob();
+      if (b && b.size) staged.set(id, b); else unreadable++;
+    } catch (e) { unreadable++; }
+  }
+  // 2 · Check: every file the restored jobs point at is in the backup,
+  // already on this device, or already on the server.
+  const needed = backupBlobIds(picked);
+  let onServer = new Set();
+  if (serverMode && authToken) { try { onServer = new Set((await api('/api/blobs')).ids || []); } catch (e) {} }
+  const missing = [];
+  for (const id of needed) {
+    if (staged.has(id) || onServer.has(id)) continue;
+    let here = null;
+    try { here = await blobGet(id); } catch (e) {}
+    if (!here) missing.push(id);
+  }
+  const when = s.exportedAt ? fmtDate(s.exportedAt.split('T')[0]) : 'unknown date';
+  const warn = missing.length
+    ? ` ${missing.length} photo${missing.length !== 1 ? 's' : ''} or file${missing.length !== 1 ? 's' : ''} it refers to ${missing.length !== 1 ? 'are' : 'is'} not in the backup or anywhere else and will show as missing.`
+    : '';
+  if (!await blConfirm('Replace ALL current data with this backup from ' + when + '?' + warn,
+                       { okLabel: 'Restore' })) return;
+  // 3 · Store the files. Nothing is replaced until they are all in.
+  const written = [];
+  for (const [id, b] of staged) {
+    try { await blobPut(id, b); written.push(id); }
+    catch (e) {
+      blToast('Could not store the backup\u2019s files on this device — nothing was changed.', 'error');
+      return;
+    }
+  }
+  // 4 · Replace, keeping the current data to put back if that fails.
+  const before = JSON.parse(JSON.stringify({ projects, trash, globalContacts, teamRoster,
+    libColumns, libStatuses, libDocCats, stampExports,
+    reportTemplates, defaultTemplateId, reportClauses, projectFolders }));
+  try {
+    applyState(picked);
+    ensureAllPhaseFields();
+  } catch (e) {
+    try { applyState(before); ensureAllPhaseFields(); } catch (e2) {}
+    blToast('That backup could not be applied — your data is unchanged.', 'error');
+    return;
+  }
+  saveState();
+  if (serverMode && authToken) written.forEach(id => { if (!onServer.has(id)) queueBlobUpload(id); });
+  goToProjects();
+  const bits = [];
+  if (written.length) bits.push(`${written.length} file${written.length !== 1 ? 's' : ''}`);
+  if (missing.length) bits.push(`${missing.length} missing`);
+  if (unreadable) bits.push(`${unreadable} unreadable`);
+  blToast('Backup restored' + (bits.length ? ' (' + bits.join(', ') + ')' : ' \u2713'), missing.length || unreadable ? 'error' : undefined);
 }
 function toggleSelectAllProjects() {
   const rows = document.querySelectorAll('#projectsGrid [data-pid]');
@@ -21190,10 +21315,12 @@ let _pollingUploads = false;
 async function pollInviteUploads() {
   if (!serverMode || !authToken || !_serverStateReady || isReadOnlySeat()) return;
   if (_pollingUploads) return;
+  const gen = _sessionGen;
   _pollingUploads = true;
   try {
     let r;
     try { r = await api('/api/invite-uploads'); } catch (e) { return; }
+    if (gen !== _sessionGen) return;        // a different account now: not its photos
     if (!r || !r.uploads || !r.uploads.length) return;
 
     const filed = new Set();
@@ -21247,11 +21374,11 @@ async function pollInviteUploads() {
       if (document.getElementById('pageDetail').classList.contains('active')) renderDetail();
       renderProjectsPage();
     }
-    if (received.length && await flushServerSave()) {
+    if (received.length && await flushServerSave() && gen === _sessionGen) {
       try { await api('/api/invite-uploads/ack', { method: 'POST', body: JSON.stringify({ ids: received }) }); } catch (e) {}
     }
   } finally {
-    _pollingUploads = false;
+    if (gen === _sessionGen) _pollingUploads = false;
   }
 }
 
@@ -21274,9 +21401,12 @@ function unfiledCrewPhase() {
 // what a receipt for anything just filed has to wait for.
 async function flushServerSave() {
   if (!serverMode || !authToken || !_serverStateReady || isReadOnlySeat()) return false;
+  const gen = _sessionGen;
   clearTimeout(_serverSaveTimer);
   for (let i = 0; i < 40 && _saveInFlight; i++) await new Promise(res => setTimeout(res, 250));
+  if (gen !== _sessionGen) return false;
   await pushServerState();
+  if (gen !== _sessionGen) return false;
   // _lastSynced only moves on a successful save (or a fresh load), so this is
   // true exactly when the server holds what this device holds.
   return _lastSynced === serverPayload();
@@ -24391,12 +24521,45 @@ let _outboxOwner = null;
 function outboxStore() {
   try { return JSON.parse(localStorage.getItem('bl_outbox_v2') || '{}') || {}; } catch (e) { return {}; }
 }
-function saveOutbox() {
+function saveOutboxFor(owner, list) {
   try {
-    const all = outboxStore(), k = String(_outboxOwner == null ? 'local' : _outboxOwner);
-    if (blOutbox.length) all[k] = blOutbox; else delete all[k];
+    const all = outboxStore(), k = String(owner == null ? 'local' : owner);
+    if (list.length) all[k] = list; else delete all[k];
     localStorage.setItem('bl_outbox_v2', JSON.stringify(all));
   } catch (e) {}
+}
+function saveOutbox() { saveOutboxFor(_outboxOwner, blOutbox); }
+
+// Photos waiting in the old single list (before each account had its own)
+// can't be traced to a company, so they are never sent on their own. When an
+// account signs in and some of them are photos its own jobs point at, the
+// person is asked; only those are added to this account's list, and only on
+// a yes. The rest stay parked for whichever account they belong to.
+let _unownedAsked = false;
+async function offerUnownedPhotos(gen) {
+  if (_unownedAsked || gen !== _sessionGen || !_serverStateReady || isReadOnlySeat()) return;
+  const all = outboxStore();
+  const parked = Array.isArray(all.unowned) ? all.unowned : [];
+  if (!parked.length) return;
+  const mineRefs = new Set(backupBlobIds({ projects, trash }));
+  const ours = parked.filter(id => mineRefs.has(id));
+  if (!ours.length) return;
+  _unownedAsked = true;
+  const n = ours.length;
+  const yes = await blConfirm(
+    `${n} photo${n !== 1 ? 's' : ''} on this device ${n !== 1 ? 'were' : 'was'} never uploaded. ` +
+    `They were taken before an update and are used in ${currentUser && currentUser.company ? currentUser.company + '\u2019s' : 'this account\u2019s'} jobs. ` +
+    `Upload them to this account now?`,
+    { title: 'Photos waiting on this device', okLabel: 'Upload them' });
+  if (!yes || gen !== _sessionGen) return;
+  const fresh = outboxStore();
+  fresh.unowned = (fresh.unowned || []).filter(id => !ours.includes(id));
+  if (!fresh.unowned.length) delete fresh.unowned;
+  try { localStorage.setItem('bl_outbox_v2', JSON.stringify(fresh)); } catch (e) {}
+  ours.forEach(id => { if (!blOutbox.includes(id)) blOutbox.push(id); });
+  saveOutbox();
+  updateOutboxBadge();
+  pushOutbox();
 }
 
 function loadOutbox() {
@@ -24418,12 +24581,18 @@ async function pushOutbox() {
   if (typeof authToken === 'undefined' || !authToken) return;   // not signed in to a server
   if (_outboxOwner == null || !_serverStateReady) return;        // not yet known whose these are
   if (navigator.onLine === false) return;
+  // Everything below is tied to the account this run started for: its list,
+  // its token. If the account changes mid-run the run just stops; the list it
+  // was working on is saved under its own owner, untouched by the new one.
+  const gen = _sessionGen, box = blOutbox, owner = _outboxOwner, token = authToken;
+  const saveBox = () => saveOutboxFor(owner, box);
   _blPushing = true;
-  while (blOutbox.length) {
-    const id = blOutbox[0];
+  while (box.length && gen === _sessionGen) {
+    const id = box[0];
     try {
       const blob = await blobGet(id);
-      if (!blob) { blOutbox.shift(); continue; }                     // nothing to send
+      if (gen !== _sessionGen) break;
+      if (!blob) { box.shift(); saveBox(); continue; }               // nothing to send
       // Video goes up as raw bytes. Base64 adds a third to the payload and has
       // to be built as one string first, which a 150MB clip will not survive on
       // a phone. Photos keep the JSON path, which also carries the id.
@@ -24434,15 +24603,16 @@ async function pushOutbox() {
             headers: {
               'Content-Type': 'application/octet-stream',
               'X-Blob-Mime': blob.type || 'video/mp4',
-              'Authorization': 'Bearer ' + authToken,
+              'Authorization': 'Bearer ' + token,
             },
             body: blob,
           })
         : await fetch(API_BASE + '/api/blob', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
             body: JSON.stringify({ id, mime: blob.type || 'image/jpeg', data: await blobToBase64(blob) }),
           });
+      if (gen !== _sessionGen) break;   // the upload went to its own account; nothing more here
       if (res.status === 507) {
         // No room in the video allowance. Keep the photo on the device and say so once,
         // rather than retrying every 30 seconds against a full account.
@@ -24463,10 +24633,11 @@ async function pushOutbox() {
         break;
       }
       if (!res.ok) break;                                           // try again later
-      blOutbox.shift();
-      saveOutbox();
+      box.shift();
+      saveBox();
     } catch (e) { break; }
   }
+  if (gen !== _sessionGen) { saveBox(); return; }
   _blPushing = false;
   updateOutboxBadge();
 }

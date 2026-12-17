@@ -111,11 +111,15 @@ async function req(method, p, body, token, headers = {}) {
   const pd = await req('GET', '/api/blob/' + photoId, undefined, tok);
   ok('round-trips', md5(Buffer.from(await pd.res.arrayBuffer())) === md5(PHOTO));
 
-  section('quota counts video the same as anything else');
+  section('video and photo bytes are each counted');
+  // The quota is about video only (`used`); photos are reported on their own
+  // (`photos`) and never capped.
   const usage = await req('GET', '/api/usage', undefined, tok);
   ok('both files counted', usage.body.files === 2, usage.body);
-  ok('bytes add up', usage.body.used === CLIP.length + PHOTO.length,
-     { got: usage.body.used, want: CLIP.length + PHOTO.length });
+  ok('video bytes counted against the quota', usage.body.used === CLIP.length,
+     { got: usage.body.used, want: CLIP.length });
+  ok('photo bytes reported separately', usage.body.photos === PHOTO.length,
+     { got: usage.body.photos, want: PHOTO.length });
 
   section('the same clip twice costs nothing');
   const dup = await req('POST', `/api/blob/${clipId}/raw`, CLIP, tok,

@@ -478,9 +478,10 @@ function run(over) {
 }
 
 // Where the customer count levels off: signups ÷ churn. That only holds when
-// signups are flat — with signup growth above zero the book keeps climbing and
-// there is no fixed ceiling, so this returns null and nothing draws one.
-const ceiling = a => (a.signupGrowthPct > 0 || !(a.churnPct > 0)) ? null : a.newPerMonth / (a.churnPct / 100);
+// signups are flat and churn is positive. Growing signups keep the book
+// climbing; shrinking signups make it peak and then fall. Either way there is
+// no fixed ceiling, so this returns null and nothing draws one.
+const ceiling = a => (a.signupGrowthPct !== 0 || !(a.churnPct > 0)) ? null : a.newPerMonth / (a.churnPct / 100);
 
 /* ── the two structures this one replaced ───────────────────────────────────
    Kept so the shipped curve can be checked against what it replaced on the
@@ -568,13 +569,24 @@ const OVERHEAD = [
 ];
 const overheadTotal = o => Object.values(o.parts).reduce((a, b) => a + b, 0);
 
+// Past month 36: flat signups top out at the ceiling; growing signups keep
+// climbing; shrinking signups only help while the book is still growing, and
+// it then falls back, so the 36-month peak is the best it gets.
+function breakEvenReachable(rows, monthly, a, per) {
+  const cap = ceiling(a);
+  if (cap != null) return cap * per >= monthly;
+  if (a.signupGrowthPct > 0) return true;
+  if (a.signupGrowthPct < 0) return false;
+  return true;   // flat signups with no churn: the book only grows
+}
+
 function breakEven(rows, monthly, a) {
   const hit = rows.find(r => r.netMRR >= monthly);
   if (hit) return { month: hit.month, customers: Math.round(hit.customers) };
   const last = rows[rows.length - 1];
   const per = last.netMRR / last.customers;
   return { month: null, customers: Math.ceil(monthly / per),
-           reachable: ceiling(a) == null ? true : ceiling(a) * per >= monthly };
+           reachable: breakEvenReachable(rows, monthly, a, per) };
 }
 
 function unitEconomics(rows, a) {
@@ -1237,6 +1249,12 @@ function render() {
     (cap != null
       ? `At ${A.newPerMonth} signups a month and ${A.churnPct}% churn the book levels off at
      <b>${num(Math.round(cap))} customers</b>.`
+      : A.signupGrowthPct < 0
+      ? (() => { const peak = rows.reduce((p, r) => r.customers > p.customers ? r : p, rows[0]);
+          return `With signups shrinking ${Math.abs(A.signupGrowthPct)}% a month there is no steady level:
+     the book peaks at <b>${num(Math.round(peak.customers))} customers</b> in month ${peak.month}` +
+            (peak.month < last.month ? ` and is down to <b>${num(Math.round(last.customers))}</b> by month ${last.month}.`
+                                     : ` and starts falling once churn outpaces the shrinking signups.`); })()
       : `With signups growing ${A.signupGrowthPct}% a month the book has no ceiling: it reaches
      <b>${num(Math.round(last.customers))} customers</b> by month ${last.month} and is still climbing.`) +
     ` By month 36, <b>${seatShare.toFixed(1)}%</b> of revenue
@@ -1280,7 +1298,7 @@ function render() {
       const t = overheadTotal(o), b = breakEven(rows, t, A);
       return [o.label, money(t), num(b.customers),
         b.month ? { v: 'month ' + b.month, cls: 'pos' }
-                : { v: b.reachable ? 'after month 36' : 'never — above the ceiling', cls: b.reachable ? '' : 'neg' }];
+                : { v: b.reachable ? 'after month 36' : (A.signupGrowthPct < 0 ? 'never — signups are shrinking' : 'never — above the ceiling'), cls: b.reachable ? '' : 'neg' }];
     }));
 
   // cost lines

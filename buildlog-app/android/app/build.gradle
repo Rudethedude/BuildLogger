@@ -61,7 +61,7 @@ tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
     doFirst {
         def page = file('src/main/assets/public/index.html')
         def m = page.exists() ? (page.text =~ /const BUILDLOG_SERVER_URL = '([^']*)'/) : null
-        def url = (m && m.find()) ? m.group(1) : ''
+        def url = (m != null && m.find()) ? m.group(1) : ''
         if (!url.startsWith('https://')) {
             throw new GradleException("Release build refused: BUILDLOG_SERVER_URL is empty or not https in the app's page. " +
                 "Set it in buildlog-server/public/index.html, run node tools/sync.js --release and npx cap sync, then build again.")
