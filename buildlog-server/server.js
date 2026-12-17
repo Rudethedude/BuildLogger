@@ -166,10 +166,15 @@ try { db.exec(`ALTER TABLE field_devices ADD COLUMN name_key TEXT`); } catch (e)
 try { db.exec(`UPDATE field_devices SET name_key = LOWER(TRIM(name)) WHERE name_key IS NULL`); } catch (e) {}
 // The separate crew app (sign-in with the company email + a crew code) was
 // retired in Dec 2026: crews now use the main app as team members with their
-// own sign-in. Any crew phone still signed in is signed out, and its seat goes
-// with it. The table and column stay because existing databases have them.
-try { db.exec(`DELETE FROM sessions WHERE scope='field'`); } catch (e) {}
-try { db.exec(`DELETE FROM field_devices`); } catch (e) {}
+// own sign-in, and nobody can sign in to the crew app any more. Crew phones
+// hold photos taken offline in their own queue and only drop them once the
+// server has them, so a phone that was still signed in keeps a narrow way to
+// send that queue until CREW_DRAIN_UNTIL (see "Retired crew app" further
+// down). Its seat is not counted. After that date its sign-in is ended.
+// field_devices rows and accounts.field_code are kept, never deleted.
+const CREW_DRAIN_UNTIL = Date.parse(process.env.CREW_DRAIN_UNTIL || '2027-03-31T23:59:59Z') || 0;
+const crewDrainOpen = () => Date.now() <= CREW_DRAIN_UNTIL;
+if (!crewDrainOpen()) { try { db.exec(`DELETE FROM sessions WHERE scope='field'`); } catch (e) {} }
 
 // People who sign in to this company's account with their own email. The owner
 // is the accounts row itself and is not listed here. A 'member' holds a seat
@@ -465,7 +470,9 @@ function createSession(accountId, scope = 'full', memberId = null) {
 }
 
 // A session nobody has used for this long is ended.
-const SESSION_IDLE_DAYS = { full: 30 };
+// A retired crew phone can sit in a van for weeks; its sign-in only lets it
+// hand over photos it already holds (see "Retired crew app").
+const SESSION_IDLE_DAYS = { full: 30, field: 120 };
 
 // Ends every session belonging to one person: the owner's own sign-ins, or one
 // team member's. keepToken survives, so changing a password doesn't sign you
@@ -813,6 +820,7 @@ app.post('/api/members', auth, fullOnly, ownerOnly, async (req, res) => {
   const joinUrl = token ? `${PUBLIC_URL}/join/${token}` : null;
   const emailed = token ? await sendJoinEmail(email, m.name, joinUrl, a.company, role) : false;
   console.log(`Account ${a.id} added ${email}${token ? ` with a sign-in${emailed ? ' (emailed)' : ''}` : ' (roster only)'}`);
+  syncSeats(a.id);
   res.json({ ok: true, member: memberRow(m), seats: seatState(a), joinUrl, emailed });
 });
 
@@ -881,6 +889,7 @@ app.patch('/api/members/:id', auth, fullOnly, ownerOnly, (req, res) => {
       .run(JSON.stringify(Array.isArray(b.projects) ? b.projects.map(String).slice(0, 500) : []), m.id);
   }
   const after = db.prepare(`SELECT * FROM members WHERE id=?`).get(m.id);
+  if (after.role !== m.role || after.disabled !== m.disabled) syncSeats(a.id);
   res.json({ ok: true, member: memberRow(after), seats: seatState(a) });
 });
 
@@ -890,6 +899,7 @@ app.delete('/api/members/:id', auth, fullOnly, ownerOnly, (req, res) => {
   if (!m) return res.status(404).json({ error: 'No such person on this team' });
   db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(m.id);
   db.prepare(`DELETE FROM members WHERE id=?`).run(m.id);
+  syncSeats(a.id);
   res.json({ ok: true, seats: seatState(a) });
 });
 
@@ -992,10 +1002,175 @@ function subBlobIds(accountId, member) {
   return blobIdsInProjects(stateForSub(state || {}, member).projects);
 }
 
+// ── What an ordinary team member may see and change ─────────────────────────
+// The owner sets, per job and per phase, whether each person on the team gets
+// Upload, View or None. That has to be enforced here: a setting the app alone
+// honours is not a permission. The rules mirror the app's own canView /
+// canUpload so the screen and the server agree:
+//   · a member is on a job when its people list (p.members) has them, by their
+//     roster id ('srv' + member id) or by email address;
+//   · their level on a phase is phaseAccess[that id], or, if never set, the
+//     default of the group they were added to (General/Field upload, Sub view);
+//   · not on the job at all means None on every phase.
+// The owner (and admin) always has everything; subs keep stateForSub.
+const ACCESS_RANK = { none: 0, view: 1, upload: 2 };
+const GROUP_DEFAULT_ACCESS = { owner: 'upload', consultant: 'upload', gc: 'view' };
+
+function memberEntries(p, member) {
+  const mid = 'srv' + member.id;
+  const email = String(member.email || '').trim().toLowerCase();
+  const keys = new Map();   // entry id -> group id
+  const groups = p && p.members && typeof p.members === 'object' ? p.members : {};
+  for (const [gid, list] of Object.entries(groups)) {
+    (Array.isArray(list) ? list : []).forEach(m => {
+      if (!m || m.id == null) return;
+      const mine = String(m.id) === mid || (email && String(m.email || '').trim().toLowerCase() === email);
+      if (mine) keys.set(String(m.id), gid);
+    });
+  }
+  return keys;
+}
+
+function groupDefaultAccess(p, gid) {
+  const g = (Array.isArray(p.accessGroups) ? p.accessGroups : []).find(x => x && x.id === gid);
+  if (g && ACCESS_RANK[g.defaultAccess] !== undefined) return g.defaultAccess;
+  return GROUP_DEFAULT_ACCESS[gid] || 'view';
+}
+
+// { listed, phases: { [phaseId]: level }, visible, anyUpload, allUpload }
+function memberProjectAccess(p, member) {
+  const keys = memberEntries(p, member);
+  const phases = {};
+  let anyView = false, anyUpload = false, allUpload = true;
+  (Array.isArray(p.phases) ? p.phases : []).forEach(ph => {
+    let best = 'none';
+    for (const [k, gid] of keys) {
+      let lvl = ph && ph.phaseAccess ? ph.phaseAccess[k] : undefined;
+      if (ACCESS_RANK[lvl] === undefined) lvl = groupDefaultAccess(p, gid);
+      if (ACCESS_RANK[lvl] > ACCESS_RANK[best]) best = lvl;
+    }
+    phases[String(ph && ph.id)] = best;
+    if (best !== 'none') anyView = true;
+    if (best === 'upload') anyUpload = true; else allUpload = false;
+  });
+  const listed = keys.size > 0;
+  const empty = !(Array.isArray(p.phases) && p.phases.length);
+  return { listed, phases,
+           visible: listed && (anyView || empty),
+           anyUpload: listed && (anyUpload || empty),
+           allUpload: listed && allUpload };
+}
+
+const isMember = req => req.role === 'member' && !!req.member;
+
+function trashProjectId(x) {
+  if (!x || typeof x !== 'object') return null;
+  if (x.project && x.project.id != null) return String(x.project.id);
+  return x.projectId != null ? String(x.projectId) : null;
+}
+function memberSeesTrash(x, byId, member) {
+  if (x && x.project && typeof x.project === 'object') return memberProjectAccess(x.project, member).anyUpload;
+  const pid = trashProjectId(x);
+  const acc = pid && byId.get(pid);
+  if (!acc) return false;
+  const ph = x.phaseId != null ? acc.phases[String(x.phaseId)] : null;
+  return ph ? ph !== 'none' : acc.visible;
+}
+
+// The member's view of the account: the jobs they are on, without the phases
+// set to None, and only the recycle-bin entries of what they can see.
+function stateForMember(state, member) {
+  state = state || {};
+  const byId = new Map();
+  const projects = [];
+  (Array.isArray(state.projects) ? state.projects : []).forEach(p => {
+    const acc = memberProjectAccess(p, member);
+    byId.set(String(p.id), acc);
+    if (!acc.visible) return;
+    projects.push({ ...p, phases: (p.phases || []).filter(ph => acc.phases[String(ph.id)] !== 'none') });
+  });
+  const trash = { photos: [], phases: [], projects: [] };
+  const t = state.trash || {};
+  ['photos', 'phases', 'projects'].forEach(k => {
+    trash[k] = (Array.isArray(t[k]) ? t[k] : []).filter(x => memberSeesTrash(x, byId, member));
+  });
+  return { ...state, projects, trash };
+}
+
+// A member's save, made safe before the normal merge sees it. Everything the
+// member cannot change is put back exactly as the server has it — jobs they
+// are not on, phases they can only view or not see, each job's people and
+// access settings — so a save from their (filtered) copy can neither change
+// nor delete it. What they may change comes from their copy.
+function memberWrite(serverState, incoming, member) {
+  serverState = serverState || {};
+  const incProjects = new Map((Array.isArray(incoming.projects) ? incoming.projects : [])
+    .filter(p => p && p.id != null).map(p => [String(p.id), p]));
+  const byId = new Map();
+  const out = [];
+  (Array.isArray(serverState.projects) ? serverState.projects : []).forEach(sp => {
+    const id = String(sp.id);
+    const acc = memberProjectAccess(sp, member);
+    byId.set(id, acc);
+    const ip = incProjects.get(id);
+    incProjects.delete(id);
+    if (!acc.anyUpload) { out.push(sp); return; }           // not theirs to change
+    if (!ip) { if (!acc.allUpload) out.push(sp); return; }  // deleting a job needs upload on all of it
+    const incPhases = new Map((Array.isArray(ip.phases) ? ip.phases : [])
+      .filter(ph => ph && ph.id != null).map(ph => [String(ph.id), ph]));
+    const phases = [];
+    (sp.phases || []).forEach(sph => {
+      const pid = String(sph.id);
+      const iph = incPhases.get(pid);
+      incPhases.delete(pid);
+      if (acc.phases[pid] !== 'upload') { phases.push(sph); return; }
+      if (!iph) return;                                        // an upload phase may be removed
+      phases.push({ ...iph, phaseAccess: sph.phaseAccess });  // their own level is not theirs to raise
+    });
+    // Phases they added on a job they can work on.
+    incPhases.forEach(iph => phases.push(iph));
+    out.push({ ...ip, members: sp.members, accessGroups: sp.accessGroups, phases });
+  });
+  // Jobs that are new to the server: a member may start one.
+  incProjects.forEach(ip => out.push(ip));
+  // Recycle bin: entries the member cannot see stay; the rest are theirs.
+  const t = serverState.trash || {}, it = incoming.trash || {};
+  const trash = {};
+  ['photos', 'phases', 'projects'].forEach(k => {
+    const hidden = (Array.isArray(t[k]) ? t[k] : []).filter(x => !memberSeesTrash(x, byId, member));
+    const seen = new Set(hidden.map(x => x && x.id));
+    trash[k] = hidden.concat((Array.isArray(it[k]) ? it[k] : []).filter(x => !seen.has(x && x.id)));
+  });
+  return { ...incoming, projects: out, trash };
+}
+
+function readState(accountId) {
+  const row = db.prepare(`SELECT data FROM states WHERE account_id=?`).get(accountId);
+  try { return row ? JSON.parse(row.data) || {} : {}; } catch (e) { return {}; }
+}
+
+// Files a member may read: those in the jobs and recycle-bin entries they see.
+function memberBlobIds(accountId, member) {
+  const v = stateForMember(readState(accountId), member);
+  const ids = blobIdsInProjects(v.projects);
+  blobIdsInProjects([v.trash]).forEach(id => ids.add(id));
+  return ids;
+}
+
+// The level a member has for a job (and phase, when given) in the saved state.
+function memberLevel(accountId, member, projectId, phaseId) {
+  const p = (readState(accountId).projects || []).find(x => String(x.id) === String(projectId));
+  if (!p) return 'none';
+  const acc = memberProjectAccess(p, member);
+  if (phaseId != null && phaseId !== '') return acc.phases[String(phaseId)] || 'none';
+  return acc.anyUpload ? 'upload' : acc.visible ? 'view' : 'none';
+}
+
 app.get('/api/state', auth, fullOnly, (req, res) => {
   const row = db.prepare(`SELECT data, updated_at FROM states WHERE account_id=?`).get(req.account.id);
   let data = row ? JSON.parse(row.data) : null;
   if (data && req.role === 'sub') data = stateForSub(data, req.member);
+  else if (data && isMember(req)) data = stateForMember(data, req.member);
   res.json({ data, updatedAt: row ? row.updated_at : null });
 });
 
@@ -1096,7 +1271,8 @@ app.put('/api/state', auth, fullOnly, canWrite, (req, res) => {
     let serverState = null;
     try { serverState = row ? JSON.parse(row.data) : null; } catch (e) {}
     const fastForward = !!(row && base && base === row.updated_at);
-    const mergedObj = fastForward ? { ...serverState, ...incoming } : mergeState(serverState, incoming);
+    const safe = isMember(req) ? memberWrite(serverState, incoming, req.member) : incoming;
+    const mergedObj = fastForward ? { ...serverState, ...safe } : mergeState(serverState, safe);
     const merged = JSON.stringify(mergedObj);
     const savedAt = now();
     if (row) {
@@ -1107,12 +1283,22 @@ app.put('/api/state', auth, fullOnly, canWrite, (req, res) => {
     maybeAutoSnapshot(req.account.id, merged);
     // The merged document goes back only when it differs from what was sent,
     // so the device can take in the other side's changes.
+    // A member is sent their own view back, never the whole account. Anything
+    // the server held back from their save also counts as "differs".
+    if (isMember(req)) {
+      const view = stateForMember(mergedObj, req.member);
+      const same = fastForward && JSON.stringify(view.projects) === JSON.stringify(incoming.projects || []);
+      return same ? res.json({ ok: true, savedAt, merged: false })
+                  : res.json({ ok: true, savedAt, merged: true, state: view });
+    }
     return fastForward
       ? res.json({ ok: true, savedAt, merged: false })
       : res.json({ ok: true, savedAt, merged: true, state: mergedObj });
   }
 
-  const data = JSON.stringify(incoming);
+  // A member's whole-document save is still only ever applied to what they
+  // may change.
+  const data = JSON.stringify(isMember(req) ? memberWrite(readState(req.account.id), incoming, req.member) : incoming);
   const exists = db.prepare(`SELECT account_id FROM states WHERE account_id=?`).get(req.account.id);
   if (exists) {
     db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(data, now(), req.account.id);
@@ -1477,8 +1663,8 @@ async function ensureCustomer(account) {
 // and storage blocks. Which tier is never a question — priceFor answers it from
 // the headcount, so an account that grows into a cheaper tier is moved onto it
 // here, and Stripe prorates the difference like any other change.
-async function setSubscriptionItems(subId, people, blocks) {
-  const sub = await stripe.subscriptions.retrieve(subId);
+async function setSubscriptionItems(subId, people, blocks, current) {
+  const sub = current || await stripe.subscriptions.retrieve(subId);
   const p = priceFor(people || 1);
   const ids = priceIdsFor(p.tier.id);
   // Find whatever fee and seat lines are on there now, whichever tier they
@@ -1505,6 +1691,92 @@ async function setSubscriptionItems(subId, people, blocks) {
   }
   return stripe.subscriptions.update(subId, { items, proration_behavior: 'create_prorations' });
 }
+
+// ── Paid seats follow the team ──────────────────────────────────────────────
+// Every person is billed, so adding, removing, turning off or turning back on
+// a team member has to reach the live Stripe subscription — not wait for the
+// next time somebody happens to press a billing button. reconcileSeats is the
+// one place that does it, and it is safe to run any number of times:
+//   · it reads the headcount and the subscription as they are now and changes
+//     Stripe only when they differ (fee line on the right tier, seat line at
+//     the right quantity), so a retry or a second call is a no-op, never a
+//     second adjustment;
+//   · runs for one account are queued behind each other, so two quick changes
+//     cannot race each other into Stripe;
+//   · when Stripe cannot be reached the account is put on pending_cleanup as
+//     'seat-sync' (one row per account) and retried until it goes through.
+// Storage blocks are read back off the subscription and left exactly as they are.
+const SEAT_SYNC_RETRY_MS = Math.max(1000, parseInt(process.env.SEAT_SYNC_RETRY_MS, 10) || 5 * 60 * 1000);
+const _seatSyncQueue = new Map();
+
+function subscriptionMatches(sub, people) {
+  const p = priceFor(people || 1);
+  const ids = priceIdsFor(p.tier.id);
+  const items = (sub && sub.items && sub.items.data) || [];
+  const fees = items.filter(i => isFeePrice(i.price && i.price.id));
+  const seatsLines = items.filter(i => isSeatPrice(i.price && i.price.id));
+  if (fees.length !== 1 || fees[0].price.id !== ids.fee || (fees[0].quantity || 1) !== 1) return false;
+  if (p.billedSeats === 0) return seatsLines.length === 0;
+  return seatsLines.length === 1 && seatsLines[0].price.id === ids.seat
+      && Number(seatsLines[0].quantity) === p.billedSeats;
+}
+
+function seatSyncOwed(accountId, error) {
+  const row = db.prepare(`SELECT id FROM pending_cleanup WHERE kind='seat-sync' AND ref=?`).get(String(accountId));
+  if (row) {
+    db.prepare(`UPDATE pending_cleanup SET attempts=attempts+1, last_try=?, last_error=? WHERE id=?`)
+      .run(now(), String(error || ''), row.id);
+  } else {
+    queueCleanup('seat-sync', accountId, 'subscription quantity', error);
+  }
+}
+const seatSyncDone = accountId =>
+  db.prepare(`DELETE FROM pending_cleanup WHERE kind='seat-sync' AND ref=?`).run(String(accountId));
+
+async function reconcileSeats(accountId) {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(accountId);
+  // Nothing to bring into line: no Stripe here, the account is gone, or it is
+  // not paying yet (checkout prices whatever the headcount is on the day).
+  if (!stripe || !a || !a.stripe_sub_id || !subIsLive(a)) { seatSyncDone(accountId); return true; }
+  touchSeatCount(a);   // keeps the tier (a.plan) in step with the headcount
+  try {
+    const people = seatsUsed(a.id);
+    const sub = await stripe.subscriptions.retrieve(a.stripe_sub_id);
+    if (!subscriptionMatches(sub, people)) {
+      let blocks = 0;
+      for (const it of (sub.items && sub.items.data) || []) {
+        if (it.price && it.price.id === PRICE_STORAGE) blocks = it.quantity || 0;
+      }
+      const updated = await setSubscriptionItems(a.stripe_sub_id, people, blocks, sub);
+      applySubscription(a.id, updated);
+      console.log(`Account ${a.id}: subscription now billed for ${people} people`);
+    }
+    seatSyncDone(a.id);
+    return true;
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    seatSyncOwed(a.id, msg);
+    return msg;
+  }
+}
+
+// Queue a reconcile for this account behind any already running. Callers do
+// not wait for Stripe; the team window answers at once.
+function syncSeats(accountId) {
+  const prev = _seatSyncQueue.get(accountId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => reconcileSeats(accountId));
+  _seatSyncQueue.set(accountId, run);
+  run.finally(() => { if (_seatSyncQueue.get(accountId) === run) _seatSyncQueue.delete(accountId); }).catch(() => {});
+  return run;
+}
+
+async function retrySeatSyncs() {
+  let rows = [];
+  try { rows = db.prepare(`SELECT ref FROM pending_cleanup WHERE kind='seat-sync'`).all(); } catch (e) { return; }
+  for (const r of rows) await syncSeats(Number(r.ref));
+}
+const _seatRetry = setInterval(() => { retrySeatSyncs().catch(() => {}); }, SEAT_SYNC_RETRY_MS);
+if (_seatRetry.unref) _seatRetry.unref();
 
 // Is this subscription one we should still treat as paying?
 function subIsLive(a) {
@@ -2220,6 +2492,7 @@ app.get('/api/blobs', auth, fullOnly, (req, res) => {
   const rows = db.prepare(`SELECT id FROM blobs WHERE account_id=?`).all(req.account.id);
   let ids = rows.map(r => r.id);
   if (req.role === 'sub') { const ok = subBlobIds(req.account.id, req.member); ids = ids.filter(id => ok.has(id)); }
+  else if (isMember(req)) { const ok = memberBlobIds(req.account.id, req.member); ids = ids.filter(id => ok.has(id)); }
   res.json({ ids });
 });
 
@@ -2280,7 +2553,7 @@ async function storeBlob(account, id, buf, mime, res) {
 // memory as a string before decoding, which a 150MB clip will not survive on a
 // small box. Videos come through here; photos keep using the JSON route.
 app.post('/api/blob/:id/raw',
-  auth, fullOnly, canWrite,
+  auth, fullOrCrewDrain, canWrite,
   express.raw({ type: () => true, limit: VIDEO_MAX_BYTES + 1024 * 1024 }),
   async (req, res) => {
     const allowed = uploadsAllowed(req.account);
@@ -2341,6 +2614,10 @@ app.get('/api/blob/:id', authOrMediaToken, async (req, res) => {
   if (!row) return res.status(404).json({ error: 'Not found' });
   // Same answer as a missing file, so a sub can't tell which ids exist.
   if (req.role === 'sub' && !subBlobIds(req.account.id, req.member).has(id)) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  // A member, likewise, reads only the files in the phases they can see.
+  if (isMember(req) && !memberBlobIds(req.account.id, req.member).has(id)) {
     return res.status(404).json({ error: 'Not found' });
   }
   let buf;
@@ -2525,6 +2802,9 @@ app.post('/api/invites', auth, fullOnly, canWrite, async (req, res) => {
   const email = String(b.email || '').trim().toLowerCase();
   if (!email.includes('@')) return res.status(400).json({ error: 'A valid email is required' });
   if (!b.projectId) return res.status(400).json({ error: 'Missing project' });
+  if (isMember(req) && memberLevel(req.account.id, req.member, b.projectId, b.phaseId) !== 'upload') {
+    return res.status(403).json({ error: 'You need Upload access to that job to send an upload link' });
+  }
 
   const days = Math.min(365, Math.max(1, parseInt(b.expiresDays, 10) || 30));
   const token = crypto.randomBytes(24).toString('base64url');
@@ -2550,7 +2830,9 @@ app.get('/api/invites', auth, fullOnly, canWrite, (req, res) => {
     `SELECT id, email, name, project_id, project_name, phase_id, phase_name, expires_at, created_at, revoked, used_count
        FROM invites WHERE account_id=? AND token NOT LIKE 'field-crew:%'
       ORDER BY id DESC LIMIT 100`).all(req.account.id);
-  res.json({ invites: rows });
+  res.json({ invites: isMember(req)
+    ? rows.filter(r => memberLevel(req.account.id, req.member, r.project_id, r.phase_id) !== 'none')
+    : rows });
 });
 
 app.post('/api/invites/:id/revoke', auth, fullOnly, canWrite, (req, res) => {
@@ -2626,6 +2908,9 @@ app.post('/api/reports/share', auth, fullOnly, canWrite, (req, res) => {
   const projectId = String(b.projectId || '').slice(0, 64);
   const reportId = String(b.reportId || '').slice(0, 64);
   if (!projectId || !reportId) return res.status(400).json({ error: 'Which report?' });
+  if (isMember(req) && memberLevel(req.account.id, req.member, projectId) === 'none') {
+    return res.status(403).json({ error: 'You do not have access to that job' });
+  }
   const html = scrubShareHTML(b.html);
   if (!html) return res.status(400).json({ error: 'Nothing to share' });
   // The document's stylesheet travels with it. It comes from our own app, but
@@ -2795,6 +3080,93 @@ app.post('/api/invite/:token/photos', (req, res) => {
   res.json({ ok: true, received: clean.length });
 });
 
+// ── Retired crew app: send-only drain ───────────────────────────────────────
+// The separate crew app was retired in Dec 2026. Phones that were signed in to
+// it may still hold photos taken offline; that app keeps them until the server
+// confirms it has them, so they are not lost — but they need somewhere to go.
+// Until CREW_DRAIN_UNTIL, such a phone can do exactly two things: send its
+// queued photos (and the video clips they point at), which land in the same
+// queue upload-link photos use and are filed by the office app; and open, where
+// it is told the app is retired and shown no jobs. It cannot sign in again,
+// see any job, or read anything. This is not the crew app coming back: there
+// is no sign-in, no app, and no new photos can be pointed at a job.
+const CREW_RETIRED_NOTE = 'The separate crew app has been retired. Photos still waiting on this phone ' +
+  'are being sent to the office — keep this app open until none are left, then use Build Logger ' +
+  'with your own sign-in (ask the office for one).';
+
+function crewDrain(req, res, next) {
+  if (req.scope !== 'field') return res.status(403).json({ error: 'Field session required' });
+  if (!crewDrainOpen()) return res.status(410).json({ error: CREW_RETIRED_NOTE });
+  next();
+}
+function fullOrCrewDrain(req, res, next) {
+  if (req.scope === 'field') return crewDrain(req, res, next);
+  return fullOnly(req, res, next);
+}
+function crewDrainInviteId(accountId) {
+  const token = 'field-crew:' + accountId;
+  const row = db.prepare(`SELECT id FROM invites WHERE token=?`).get(token);
+  if (row) return row.id;
+  const info = db.prepare(
+    `INSERT INTO invites (account_id, token, email, name, project_id, project_name, created_at, revoked)
+     VALUES (?,?,?,?,?,?,?,1)`)
+    .run(accountId, token, '', 'Field crew', '', '', now());
+  return Number(info.lastInsertRowid);
+}
+
+app.get('/api/field/bootstrap', auth, crewDrain, (req, res) => {
+  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
+  res.json({ projects: [], company: req.account.company, accountId: req.account.id,
+             name: (dev && dev.name) || '', retired: true,
+             uploads: { ok: false, reason: CREW_RETIRED_NOTE } });
+});
+
+app.post('/api/field/photos', auth, crewDrain, (req, res) => {
+  const b = req.body || {};
+  const projectId = String(b.projectId || '');
+  const phaseId = String(b.phaseId || '');
+  if (!projectId) return res.status(400).json({ error: 'No project chosen' });
+  const photos = Array.isArray(b.photos) ? b.photos : [];
+  const clean = photos.slice(0, 40).map(p => {
+    const rec = {
+      src:   String(p.src || ''),
+      name:  String(p.name || 'field-photo.jpg').slice(0, 120),
+      date:  String(p.date || '').slice(0, 40),
+      size:  String(p.size || '').slice(0, 20),
+      bytes: Number(p.bytes) || 0,
+      gps:   p.gps ? String(p.gps).slice(0, 60) : '',
+    };
+    if (p.kind === 'video') {
+      rec.kind = 'video';
+      rec.blobId = String(p.blobId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      rec.mime = cleanMime(p.mime, 'video/mp4') || 'video/mp4';
+      rec.duration = Number(p.duration) || 0;
+      rec.poster = String(p.poster || '').startsWith('data:image/') ? String(p.poster) : '';
+      rec.src = '';
+    }
+    return rec;
+  }).filter(p => p.kind === 'video'
+    ? !!p.blobId && !!db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, p.blobId)
+    : p.src.startsWith('data:image/'));
+  if (!clean.length) return res.status(400).json({ error: 'No usable photos or video in that upload' });
+  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
+  const payload = JSON.stringify({ projectId, phaseId, uploader: (dev && dev.name) || 'Field crew',
+                                   source: 'field', photos: clean });
+  if (payload.length > INVITE_UPLOAD_LIMIT) {
+    return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
+  }
+  // A resend after a lost reply carries the same batch id: recognised, not stored twice.
+  const batchKey = String(b.batchId || '').slice(0, 200);
+  if (batchKey && db.prepare(`SELECT id FROM invite_uploads WHERE account_id=? AND batch_key=?`)
+                    .get(req.account.id, batchKey)) {
+    return res.json({ ok: true, received: clean.length, duplicate: true });
+  }
+  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at, batch_key) VALUES (?,?,?,?,?)`)
+    .run(req.account.id, crewDrainInviteId(req.account.id), payload, now(), batchKey || null);
+  console.log(`Account ${req.account.id}: ${clean.length} queued photo(s) from a retired crew phone`);
+  res.json({ ok: true, received: clean.length });
+});
+
 // ── App side: pull uploads in, acknowledge once merged ───────────────────────
 app.get('/api/invite-uploads', auth, fullOnly, canWrite, (req, res) => {
   const rows = db.prepare(
@@ -2806,11 +3178,22 @@ app.get('/api/invite-uploads', auth, fullOnly, canWrite, (req, res) => {
     return { id: r.id, createdAt: r.created_at, projectId: d.projectId, phaseId: d.phaseId,
              uploader: d.uploader || '', photos: d.photos || [] };
   });
-  res.json({ uploads });
+  res.json({ uploads: isMember(req)
+    ? uploads.filter(u => memberLevel(req.account.id, req.member, u.projectId, u.phaseId) === 'upload')
+    : uploads });
 });
 
 app.post('/api/invite-uploads/ack', auth, fullOnly, canWrite, (req, res) => {
-  const ids = ((req.body && req.body.ids) || []).filter(n => Number.isInteger(n));
+  let ids = ((req.body && req.body.ids) || []).filter(n => Number.isInteger(n));
+  if (isMember(req) && ids.length) {
+    // Only uploads this member could have filed may be marked as filed.
+    const get = db.prepare(`SELECT payload FROM invite_uploads WHERE account_id=? AND id=?`);
+    ids = ids.filter(id => {
+      const r = get.get(req.account.id, id);
+      let d = {}; try { d = JSON.parse(r ? r.payload : '{}'); } catch (e) {}
+      return !!r && memberLevel(req.account.id, req.member, d.projectId, d.phaseId) === 'upload';
+    });
+  }
   if (ids.length) {
     const q = db.prepare(`UPDATE invite_uploads SET applied=1 WHERE account_id=? AND id=?`);
     ids.forEach(id => q.run(req.account.id, id));
@@ -2959,6 +3342,7 @@ async function retryPendingCleanup() {
   let rows = [];
   try { rows = db.prepare(`SELECT * FROM pending_cleanup ORDER BY id`).all(); } catch (e) { return; }
   for (const r of rows) {
+    if (r.kind === 'seat-sync') continue;   // retried by retrySeatSyncs
     let result;
     if (r.kind === 'stripe-cancel') result = stripe ? await cancelStripeSub(r.ref) : 'Stripe key not configured';
     else if (r.kind === 'blobs') result = (await blobStore.delAccount(Number(r.ref))) ? true : 'files still present';
@@ -2997,6 +3381,7 @@ app.post('/api/account/delete', auth, fullOnly, async (req, res) => {
     db.prepare(`DELETE FROM sessions WHERE member_id=?`).run(req.member.id);
     db.prepare(`DELETE FROM members WHERE id=?`).run(req.member.id);
     console.log(`Member ${req.member.id} deleted their own sign-in on account ${req.account.id}`);
+    syncSeats(req.account.id);
     return res.json({ ok: true, deleted: 'member' });
   }
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);

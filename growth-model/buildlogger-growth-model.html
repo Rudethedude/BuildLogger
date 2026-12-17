@@ -569,15 +569,20 @@ const OVERHEAD = [
 ];
 const overheadTotal = o => Object.values(o.parts).reduce((a, b) => a + b, 0);
 
-// Past month 36: flat signups top out at the ceiling; growing signups keep
-// climbing; shrinking signups only help while the book is still growing, and
-// it then falls back, so the 36-month peak is the best it gets.
-function breakEvenReachable(rows, monthly, a, per) {
-  const cap = ceiling(a);
-  if (cap != null) return cap * per >= monthly;
-  if (a.signupGrowthPct > 0) return true;
-  if (a.signupGrowthPct < 0) return false;
-  return true;   // flat signups with no churn: the book only grows
+// Past the charted months the answer is not a rule of thumb. Shrinking
+// signups do not mean "never": each customer's bill keeps rising with tenure
+// (their team grows, their video piles up), so the book's net can keep
+// climbing for years after signups peak. Flat signups do not stop at the
+// ceiling's month-36 value for the same reason. So the same simulation is
+// simply run further — BE_HORIZON months — and the first month that covers the
+// costs is reported. Anything not reached by then is reported as not within
+// the horizon, which is as far as these assumptions can honestly be carried.
+const BE_HORIZON = 240;
+let _longRun = { key: null, rows: null };
+function longRows(a) {
+  const key = JSON.stringify(a);
+  if (_longRun.key !== key) _longRun = { key, rows: run(Object.assign({}, a, { months: BE_HORIZON })).rows };
+  return _longRun.rows;
 }
 
 function breakEven(rows, monthly, a) {
@@ -585,8 +590,9 @@ function breakEven(rows, monthly, a) {
   if (hit) return { month: hit.month, customers: Math.round(hit.customers) };
   const last = rows[rows.length - 1];
   const per = last.netMRR / last.customers;
-  return { month: null, customers: Math.ceil(monthly / per),
-           reachable: breakEvenReachable(rows, monthly, a, per) };
+  const later = a ? longRows(a).find(r => r.month > rows.length && r.netMRR >= monthly) : null;
+  if (later) return { month: later.month, customers: Math.round(later.customers), beyondChart: true, reachable: true };
+  return { month: null, customers: Math.ceil(monthly / per), reachable: false, horizon: BE_HORIZON };
 }
 
 function unitEconomics(rows, a) {
@@ -1297,8 +1303,9 @@ function render() {
     OVERHEAD.map(o => {
       const t = overheadTotal(o), b = breakEven(rows, t, A);
       return [o.label, money(t), num(b.customers),
-        b.month ? { v: 'month ' + b.month, cls: 'pos' }
-                : { v: b.reachable ? 'after month 36' : (A.signupGrowthPct < 0 ? 'never — signups are shrinking' : 'never — above the ceiling'), cls: b.reachable ? '' : 'neg' }];
+        b.month && !b.beyondChart ? { v: 'month ' + b.month, cls: 'pos' }
+        : b.month ? { v: `month ${b.month} <span class="muted">past the chart — if today's assumptions hold that long</span>`, cls: '' }
+        : { v: `not within ${b.horizon / 12} years <span class="muted">on these assumptions</span>`, cls: 'neg' }];
     }));
 
   // cost lines

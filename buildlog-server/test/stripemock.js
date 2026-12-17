@@ -125,6 +125,8 @@ const server = http.createServer((req, res) => {
       if (m && req.method === 'POST') {
         const s = state.subs[m[1]];
         if (!s) return err(404, 'No such subscription');
+        // Tests set this to make Stripe refuse the next N changes (an outage).
+        if (state.failUpdates > 0) { state.failUpdates--; return send(400, { error: { type: 'api_error', message: 'Stripe is down (mock)' } }); }
         // A cancel/resume update sends no items at all. Treating that as "no
         // items" would empty the subscription, which is how a mock quietly
         // invents a bug the real API would never have.

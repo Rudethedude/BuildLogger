@@ -30,7 +30,10 @@ const img = 'data:image/jpeg;base64,' + Buffer.from('fakejpeg').toString('base64
 
   section('the crew app is retired');
   ok('crew-code sign-in is gone', (await req('POST', '/api/field-login', { email: mail('owner'), code: 'X', name: 'Mike' })).status === 404);
-  ok('and so is the crew upload route', (await req('POST', '/api/field/photos', { photos: [] })).status === 404);
+  // The upload route stays only as a send-only drain for phones already signed
+  // in to the old crew app (see crewdraincheck.js); nobody else gets in.
+  ok('the crew upload route takes nothing without an old crew sign-in', (await req('POST', '/api/field/photos', { photos: [] })).status === 401);
+  ok('...not even from the owner', (await req('POST', '/api/field/photos', { projectId: 'p', photos: [{ src: img }] }, own)).status === 403);
   await req('PUT', '/api/state', { projects: [{ id: 'p1', name: 'Job', phases: [{ id: 'a', name: 'A', photos: [] }] }] }, own);
 
   section('15 · photos from an upload link are never turned away by the video allowance');

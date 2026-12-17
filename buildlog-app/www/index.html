@@ -11356,12 +11356,12 @@ function applyState(s) {
   ensureAllPhaseFields();
   if (s.trash)          trash          = { photos: [], phases: [], projects: [], ...s.trash };
   if (s.globalContacts) globalContacts = s.globalContacts;
-  if (s.billing) {
-    // Who you are and how many seats the account holds are facts about the
-    // signed-in person and the server's records, not about this saved document
-    // — which was written by whoever saved last, usually the owner. Letting
-    // the document carry them is how a member ends up being shown the owner's
-    // billing window.
+  if (s.billing && !serverMode) {
+    // Only a copy with no server keeps billing in its saved document (the
+    // seat clock lives there). On a server, billing comes from /api/billing
+    // for the signed-in account alone: a document shared with the whole team
+    // — or written by an older app version — never sets it. Who you are and
+    // the seat count are never taken from a document either.
     const { youAre, seats, ...shared } = s.billing;
     billing = { ...billing, ...shared };
   }
@@ -11629,10 +11629,12 @@ function fmtCardExp(input) {
 // device only ever sees its own copies.
 async function refreshUsage() {
   if (!authToken) return null;
+  const gen = _sessionGen;
   try {
     const res = await fetch(API_BASE + '/api/usage', { headers: { Authorization: 'Bearer ' + authToken } });
-    if (!res.ok) return null;
+    if (!res.ok || gen !== _sessionGen) return null;
     const u = await res.json();
+    if (gen !== _sessionGen) return null;   // another account since: not its usage
     blStorageFull = !!u.full;
     if (u.uploads) blBillingPaused = u.uploads.ok === false;
     updateOutboxBadge();
@@ -11667,11 +11669,13 @@ async function refreshUsage() {
 // Frees the space held by photos no longer in any project or the recycle bin
 async function sweepStorage() {
   if (!authToken) { blToast('Sign in to the server first'); return; }
+  const gen = _sessionGen;
   try {
     const res = await fetch(API_BASE + '/api/blobs/sweep', {
       method: 'POST', headers: { Authorization: 'Bearer ' + authToken },
     });
     const j = await res.json();
+    if (gen !== _sessionGen) return;
     if (!res.ok) { blToast(j.error || 'Could not free space'); return; }
     blStorageFull = !!j.full;
     blToast(j.removed
@@ -11686,6 +11690,7 @@ async function buyStorageBlock(blocks) {
   if (!authToken) { blToast('Sign in to the server first'); return; }
   if (_billingBusy) return;
   _billingBusy = true;
+  const gen = _sessionGen;
   try {
     const res = await fetch(API_BASE + '/api/storage-blocks', {
       method: 'POST',
@@ -11693,6 +11698,7 @@ async function buyStorageBlock(blocks) {
       body: JSON.stringify({ blocks }),
     });
     const j = await res.json();
+    if (gen !== _sessionGen) return;
     if (res.status === 409 && j.useCheckout) {
       // Storage is a line on the subscription, so there has to be one first.
       blToast('Start the subscription first — storage is added to it');
@@ -11720,6 +11726,7 @@ async function startCheckout(blocks) {
   if (!authToken) { blToast('Sign in to the server first'); return; }
   if (_billingBusy) return;
   _billingBusy = true;
+  const gen = _sessionGen;
   try {
     const body = {};
     if (blocks !== undefined) body.blocks = blocks;
@@ -11729,6 +11736,7 @@ async function startCheckout(blocks) {
       body: JSON.stringify(body),
     });
     const j = await res.json();
+    if (gen !== _sessionGen) return;
     if (res.status === 409) { blToast(j.error || 'Free up video storage first'); return; }
     if (!res.ok) { blToast(j.error || 'Could not start checkout'); return; }
     if (j.url) { window.location.href = j.url; return; }   // hand off to Stripe
@@ -11744,11 +11752,13 @@ async function openBillingPortal() {
   if (!authToken) { blToast('Sign in to the server first'); return; }
   if (_billingBusy) return;
   _billingBusy = true;
+  const gen = _sessionGen;
   try {
     const res = await fetch(API_BASE + '/api/billing/portal', {
       method: 'POST', headers: { Authorization: 'Bearer ' + authToken },
     });
     const j = await res.json();
+    if (gen !== _sessionGen) return;
     if (!res.ok) { blToast(j.error || 'Billing portal is unavailable'); return; }
     window.location.href = j.url;
   } catch (e) { blToast('Could not reach the server'); }
@@ -11758,8 +11768,10 @@ async function openBillingPortal() {
 // Pull the current billing state from the server into `billing`.
 async function loadBilling() {
   if (!(serverMode && authToken)) return null;
+  const gen = _sessionGen;
   try {
     const r = await api('/api/billing');
+    if (gen !== _sessionGen) return null;   // api() already holds these back; belt and braces
     billing = Object.assign({}, billing, {
       plan: r.plan || billing.plan,
       trialEnds: r.trialEnds || null,
@@ -11786,10 +11798,13 @@ async function handleBillingReturn() {
   try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
   if (q === 'cancelled') { blToast('Checkout cancelled — nothing was charged'); return; }
   if (!authToken) return;
+  const gen = _sessionGen;
   try {
     await fetch(API_BASE + '/api/billing/refresh', { method: 'POST', headers: { Authorization: 'Bearer ' + authToken } });
   } catch (e) {}
+  if (gen !== _sessionGen) return;
   await loadBilling();
+  if (gen !== _sessionGen) return;
   refreshUsage();
   blStorageFull = false;
   pushOutbox();
@@ -12086,8 +12101,10 @@ function closeTeamModal() {
 
 async function loadTeam() {
   if (!(serverMode && authToken)) { renderTeamModal(); return; }
+  const gen = _sessionGen;
   try {
     const r = await api('/api/members');
+    if (gen !== _sessionGen) return;   // api() already holds these back; belt and braces
     teamData = { owner: r.owner, members: r.members || [], seats: r.seats };
     if (r.seats) billing.seats = r.seats;
     // The server is the roster in server mode; mirror it locally so new
@@ -12122,7 +12139,8 @@ function rebuildDefaultCrew() {
   if (currentUser && currentUser.id) {
     out.owner = out.owner || [];
     out.owner.push({ id: currentUser.id, name: currentUser.name || currentUser.email,
-                     email: currentUser.email || '', title: 'Owner', phone: '',
+                     email: currentUser.email || '',
+                     title: currentUser.seat && currentUser.seat !== 'owner' ? '' : 'Owner', phone: '',
                      color: currentUser.color || GROUP_COLORS[0] });
   }
   teamRoster.forEach(p => {
@@ -12275,6 +12293,7 @@ async function editRosterRow(id, field, value) {
   saveState();
 
   const fail = e => {
+    if (isStale(e)) return;   // that roster belongs to an account no longer signed in
     p[field] = was;
     rebuildDefaultCrew();
     err.textContent = String(e && e.message || e);
@@ -12342,7 +12361,7 @@ async function sendSignIn(serverId) {
     blToast(r.emailed ? 'Sign-in emailed' : 'Sign-in link copied — send it to them');
     if (!r.emailed && r.joinUrl) blCopy(r.joinUrl, null);
     await loadTeam();
-  } catch (e) { blToast(String(e && e.message || e) || 'Could not send that'); }
+  } catch (e) { if (!isStale(e)) blToast(String(e && e.message || e) || 'Could not send that'); }
 }
 
 // Turn a roster row into a read-only outside account. Enterprise only, and the
@@ -12354,7 +12373,7 @@ async function makeSubAccount(serverId) {
     await api(`/api/members/${serverId}/invite`, { method: 'POST' });
     blToast('Sub access created — copy the link and send it');
     await loadTeam();
-  } catch (e) { blToast(String(e && e.message || e) || 'Could not set that up'); }
+  } catch (e) { if (!isStale(e)) blToast(String(e && e.message || e) || 'Could not set that up'); }
 }
 
 async function removeRosterRow(id) {
@@ -12368,7 +12387,7 @@ async function removeRosterRow(id) {
   }
   if (serverMode && authToken && p.serverId) {
     try { await api(`/api/members/${p.serverId}`, { method: 'DELETE' }); }
-    catch (e) { blToast(String(e && e.message || e) || 'Could not remove them'); return; }
+    catch (e) { if (!isStale(e)) blToast(String(e && e.message || e) || 'Could not remove them'); return; }
   }
   teamRoster = teamRoster.filter(x => x.id !== id);
   rebuildDefaultCrew();
@@ -12382,14 +12401,14 @@ async function toggleMember(id, off) {
     await api(`/api/members/${id}`, { method: 'PATCH', body: JSON.stringify({ disabled: off }) });
     await loadTeam();
     renderBillingModal();
-  } catch (e) { blToast(String(e && e.message || e) || 'Could not change that'); }
+  } catch (e) { if (!isStale(e)) blToast(String(e && e.message || e) || 'Could not change that'); }
 }
 
 async function copyJoinLink(id, btn) {
   try {
     const r = await api(`/api/members/${id}/invite`, { method: 'POST' });
     await blCopy(r.joinUrl, btn, 'Copied ✓');
-  } catch (e) { blToast(String(e && e.message || e) || 'Could not make a link'); }
+  } catch (e) { if (!isStale(e)) blToast(String(e && e.message || e) || 'Could not make a link'); }
 }
 
 // ── Accepting an invitation ──────────────────────────────────────────────
@@ -12535,6 +12554,7 @@ async function confirmCancelSub() {
       const r = await api('/api/billing/cancel', { method: 'POST', body: JSON.stringify({ reason }) });
       if (r && r.subscription) billing.subscription = { ...billing.subscription, ...r.subscription };
     } catch (e) {
+      if (isStale(e)) return;
       return fail(String(e && e.message || e) || 'That did not go through — please try again, or write to support.');
     }
   } else {
@@ -12555,6 +12575,7 @@ async function resumeSub() {
       const r = await api('/api/billing/resume', { method: 'POST' });
       if (r && r.subscription) billing.subscription = { ...billing.subscription, ...r.subscription };
     } catch (e) {
+      if (isStale(e)) return;
       if (btn) { btn.disabled = false; btn.textContent = 'Restart subscription'; }
       return blToast(String(e && e.message || e) || 'That did not go through — please try again');
     }
@@ -12725,7 +12746,24 @@ let serverMode = false;
 let authToken = null;
 try { authToken = localStorage.getItem('buildlog_token'); } catch (e) {}
 
+// True for an api() failure that only means the account changed meanwhile:
+// nothing to report to whoever is signed in now.
+const isStale = e => !!(e && e.stale);
 async function api(path, opts = {}) {
+  // A signed-in request belongs to the session that sent it. If the person
+  // signs out or another account signs in before the answer arrives, the
+  // answer is not handed back: the call fails with a "stale" error instead,
+  // so no caller — team list, billing, a member change — can write one
+  // company's reply into the next company's screen or saved data. (Failing
+  // rather than never answering lets anything waiting on it finish.)
+  const gen = _sessionGen;
+  const signedIn = !!authToken;
+  const stale = () => signedIn && gen !== _sessionGen;
+  const staleError = () => {
+    const e = new Error('The account changed before the server answered.');
+    e.stale = true;
+    return e;
+  };
   const res = await fetch(API_BASE + path, {
     ...opts,
     headers: {
@@ -12734,7 +12772,9 @@ async function api(path, opts = {}) {
       ...(opts.headers || {}),
     },
   });
+  if (stale()) throw staleError();
   const body = await res.json().catch(() => ({}));
+  if (stale()) throw staleError();
   if (!res.ok) throw new Error(body.error || res.statusText);
   return body;
 }
@@ -12822,7 +12862,12 @@ function clearWorkspace() {
   reportTemplates = [];
   defaultTemplateId = '';
   reportClauses = [];
+  // The people: the roster, the server's team list and the grouped crew a new
+  // job is seeded from. Leaving any one of them behind is how the last
+  // account's staff turned up on the next account's jobs.
   teamRoster = [];
+  teamData = { owner: null, members: [], seats: null };
+  defaultCrew = {};
   // Library settings are the company's too (custom status names, columns…).
   libColumns = LIB_COL_DEFAULTS.map(c => ({ ...c }));
   libStatuses = LIB_STATUS_DEFAULTS.map(x => ({ ...x }));
@@ -12842,7 +12887,9 @@ function clearWorkspace() {
 const SHARED_SETTINGS = ['libColumns', 'libStatuses', 'libDocCats', 'stampExports',
                          'reportTemplates', 'defaultTemplateId', 'reportClauses', 'projectFolders'];
 function serverPayload() {
-  return JSON.stringify({ projects, trash, globalContacts, billing,
+  // No billing: card, subscription and plan are the account's private
+  // records, read from /api/billing, and this document goes to every teammate.
+  return JSON.stringify({ projects, trash, globalContacts,
     libColumns, libStatuses, libDocCats, stampExports,
     reportTemplates, defaultTemplateId, reportClauses, projectFolders });
 }
@@ -12939,7 +12986,12 @@ async function serverEnterApp(user, opts) {
   // A sub account is a reader. The app already has a role that cannot edit —
   // use it, rather than inventing a second idea of what read-only means.
   const seat = user.seat || 'owner';
-  currentUser = { id: 'srv_' + user.id, name: user.name, email: user.email,
+  // A team member is themselves, not the owner: their id is the one the
+  // owner's roster and each job's access settings use ('srv' + member id), so
+  // the Upload / View / None the owner set is what this screen honours — the
+  // same rule the server enforces. The owner keeps 'srv_' + account id.
+  const personId = (seat !== 'owner' && user.memberId) ? 'srv' + user.memberId : 'srv_' + user.id;
+  currentUser = { id: personId, name: user.name, email: user.email,
                   role: seat === 'sub' ? 'gc' : 'owner',   // a ROLE_LABELS key, lowercase
                   seat,
                   isAdmin: user.role === 'admin',
@@ -13144,6 +13196,17 @@ async function importAllData() {
 // data kept to put back if that fails.
 async function restoreBackup(s) {
   if (s.app !== 'BuildLogger' && s.app !== 'BuildLog') { blToast('That file doesn\'t look like a BuildLogger backup.'); return; }
+  // The whole restore belongs to the account it was started in. Every step
+  // below waits on something (decoding, the server, the person, storage), and
+  // if the account changes during any of them the restore stops before it
+  // replaces anything or queues anything: the next account's data stays as
+  // it is. Files already written to this device stay there, unreferenced.
+  const gen = _sessionGen;
+  const moved = () => {
+    if (gen === _sessionGen) return false;
+    blToast('The restore stopped because the account changed — nothing was replaced.', 'error');
+    return true;
+  };
   if (!Array.isArray(s.projects)) { blToast('That backup has no projects in it — nothing was changed.'); return; }
   // 1 · Stage: decode every file in the backup before touching anything.
   const picked = { projects: s.projects,
@@ -13158,17 +13221,20 @@ async function restoreBackup(s) {
       const b = await (await fetch(url)).blob();
       if (b && b.size) staged.set(id, b); else unreadable++;
     } catch (e) { unreadable++; }
+    if (moved()) return;
   }
   // 2 · Check: every file the restored jobs point at is in the backup,
   // already on this device, or already on the server.
   const needed = backupBlobIds(picked);
   let onServer = new Set();
   if (serverMode && authToken) { try { onServer = new Set((await api('/api/blobs')).ids || []); } catch (e) {} }
+  if (moved()) return;
   const missing = [];
   for (const id of needed) {
     if (staged.has(id) || onServer.has(id)) continue;
     let here = null;
     try { here = await blobGet(id); } catch (e) {}
+    if (moved()) return;
     if (!here) missing.push(id);
   }
   const when = s.exportedAt ? fmtDate(s.exportedAt.split('T')[0]) : 'unknown date';
@@ -13177,6 +13243,7 @@ async function restoreBackup(s) {
     : '';
   if (!await blConfirm('Replace ALL current data with this backup from ' + when + '?' + warn,
                        { okLabel: 'Restore' })) return;
+  if (moved()) return;
   // 3 · Store the files. Nothing is replaced until they are all in.
   const written = [];
   for (const [id, b] of staged) {
@@ -13185,6 +13252,7 @@ async function restoreBackup(s) {
       blToast('Could not store the backup\u2019s files on this device — nothing was changed.', 'error');
       return;
     }
+    if (moved()) return;
   }
   // 4 · Replace, keeping the current data to put back if that fails.
   const before = JSON.parse(JSON.stringify({ projects, trash, globalContacts, teamRoster,

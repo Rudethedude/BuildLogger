@@ -401,11 +401,44 @@ SQLite file — give each its own.
 Field crews use the same app as the office, with their own sign-in: the owner
 adds them in **Your Team** and sends a sign-in link. Each person is one seat.
 
-The separate crew app and its shared access code (`/field`,
-`/api/field-login`, `/api/field-code`, `/api/field/*`) were retired in Dec 2026.
-On start the server signs out any crew-code sessions still open and clears
-`field_devices`; the table and `accounts.field_code` stay only because existing
-databases have them.
+What each team member can see and change is enforced by the server, not just
+the app: a member gets the jobs whose people list has them (by roster id
+`srv<member id>` or email), minus phases set to **None**; their saves change
+only phases set to **Upload** (plus jobs they start themselves), and everything
+else — other jobs, View and None phases, each job's people and access settings,
+hidden recycle-bin entries — is kept exactly as the server has it. Files,
+video links, upload links and upload-link photos follow the same levels
+(`test/accesscheck.js`). The owner always has everything.
+
+Adding, removing, turning off or back on a member updates the live Stripe
+subscription straight away (fee line on the right tier, seat line at the right
+quantity, storage untouched). It only writes to Stripe when the subscription
+differs from the headcount, runs one at a time per account, and an outage is
+kept as a `seat-sync` row in `pending_cleanup` and retried every
+`SEAT_SYNC_RETRY_MS` (default 5 min) until it lands (`test/seatsynccheck.js`).
+
+### The retired crew app
+
+The separate crew app and its shared access code (`/field`, `/api/field-login`,
+`/api/field-code`) were retired in Dec 2026; no phone can sign in to it.
+
+Crew phones keep photos taken offline in their own queue (IndexedDB) and only
+drop them once the server confirms it has them, so a phone that was signed in
+at the switch still holds them. Until `CREW_DRAIN_UNTIL` (default
+2027-03-31) such a phone keeps a **send-only** route: `GET /api/field/bootstrap`
+tells it the app is retired and shows no jobs, and `POST /api/field/photos`
+(plus `/api/blob/:id/raw` for clips) takes its queue into `invite_uploads`,
+where the office app files it like upload-link photos. That sign-in can read
+nothing and cannot sign in again (`test/crewdraincheck.js`). After the date,
+those sign-ins are ended at start-up. `field_devices` rows and
+`accounts.field_code` are kept, never deleted.
+
+If a crew still has photos waiting: open the old crew app with signal and keep
+it open until its count reaches zero, then give them a Build Logger sign-in.
+A phone whose sign-in already ended (a server that ran the first Dec 2026
+build, before this drain was added, signed every crew phone out) still has the
+photos on it, but they cannot be sent from that app any more: do not uninstall
+it, and ask Rudy before trying anything else.
 
 Subs outside the company still send photos through per-project **upload
 links** (`/api/invites`, `/invite?t=…`), which land in `invite_uploads` and are
