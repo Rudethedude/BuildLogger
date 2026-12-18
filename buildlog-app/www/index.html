@@ -10853,7 +10853,38 @@ function renderUserPill() {
   host.appendChild(menu);
 }
 
-function isOwner() { return currentUser && currentUser.role === 'owner'; }
+// The account owner: access settings, the team, billing. A team member's
+// sign-in carries role 'owner' only because that is the app's "can work"
+// role; their seat says who they are. (A copy with no server has no seats.)
+function isOwner() {
+  return !!currentUser && currentUser.role === 'owner' && (!currentUser.seat || currentUser.seat === 'owner');
+}
+const isTeamMember = () => !!currentUser && currentUser.seat === 'member';
+// Company-wide settings the whole office shares (templates, clauses, statuses,
+// folders, starting a job): the owner and team members, as the server allows.
+const canEditCompanySettings = () => isOwner() || isTeamMember();
+// A member's level on one phase of one job — the same rule the server uses.
+function phaseLevelFor(p, ph) {
+  if (!currentUser || !p || !ph) return 'none';
+  if (isOwner() || currentUser.isAdmin) return 'upload';
+  if (isReadOnlySeat()) return 'view';
+  ensurePhaseAccess(ph, p);
+  return ph.phaseAccess[currentUser.id] || 'none';
+}
+// Editing a job (its details, reports, adding phases) needs Upload somewhere
+// on it; deleting it needs Upload on all of it. Same as memberWrite on the server.
+function canEditJob(p) {
+  if (isOwner()) return true;
+  if (!p || !isTeamMember()) return false;
+  const phs = p.phases || [];
+  return phs.length ? phs.some(x => phaseLevelFor(p, x) === 'upload') : true;
+}
+function canDeleteJob(p) {
+  if (isOwner()) return true;
+  if (!p || !isTeamMember()) return false;
+  const phs = p.phases || [];
+  return phs.length > 0 && phs.every(x => phaseLevelFor(p, x) === 'upload');
+}
 
 // ===================== USER DROPDOWN =====================
 function setUserDropdown(open) {
@@ -11263,13 +11294,21 @@ function ensureProjectMembers(p) {
   groupsOf(p).forEach(g => { if (!Array.isArray(p.members[g.id])) p.members[g.id] = []; });
 }
 
+// A person's own level (set on the roster's "New jobs" column and carried on
+// the job's people list as m.access) comes before their group's default: a
+// Field hand set to None or View must not be lifted to Field's Upload when a
+// new job or phase is set up. The server applies the same order.
+const ACCESS_LEVELS = ['none', 'view', 'upload'];
+function personDefaultLevel(m, g) {
+  return m && ACCESS_LEVELS.includes(m.access) ? m.access : g.defaultAccess;
+}
 function ensurePhaseAccess(ph, p) {
   if (!ph.phaseAccess) ph.phaseAccess = {};
   ensureProjectMembers(p);
   groupsOf(p).forEach(g => {
     (p.members[g.id]||[]).forEach(m => {
       if (ph.phaseAccess[m.id] === undefined)
-        ph.phaseAccess[m.id] = g.defaultAccess;
+        ph.phaseAccess[m.id] = personDefaultLevel(m, g);
     });
   });
 }
@@ -12147,6 +12186,8 @@ function rebuildDefaultCrew() {
     const gid = out[p.group] ? p.group : 'owner';
     out[gid].push({ id: p.id, name: p.name || p.email, email: p.email,
                     title: p.title || '', phone: p.phone || '',
+                    // Their own level for new jobs travels with them (see personDefaultLevel).
+                    ...(ACCESS_LEVELS.includes(p.access) ? { access: p.access } : {}),
                     color: p.color || GROUP_COLORS[out[gid].length % GROUP_COLORS.length] });
   });
   defaultCrew = out;
@@ -15078,7 +15119,7 @@ let _tplSampleId = '';          // the job the previews are drawn from
 let _tplSelBlock = '';          // the block the toolbar acts on
 
 function openTemplateEditor(id) {
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
   ensureTemplates();
   const t = templateById(id) || templateById(defaultTemplateId) || reportTemplates[0];
   _tplDraft = JSON.parse(JSON.stringify(normalizeTemplate(t)));
@@ -15917,7 +15958,7 @@ function saveReportTemplate() { saveTemplate(); }
 function closeReportTemplate() { closeTemplateEditor(); }
 
 function newTemplate(presetKey) {
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
   ensureTemplates();
   const preset = REPORT_STYLE_PRESETS.find(x => x.key === presetKey) || REPORT_STYLE_PRESETS[0];
   // A new style inherits the letterhead you already set up, because nobody
@@ -16352,7 +16393,7 @@ let _clauseDraft = null;
 let _clauseOpen = '';
 
 function openClauseLibrary() {
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
   ensureClauses();
   _clauseDraft = JSON.parse(JSON.stringify(reportClauses));
   _clauseOpen = (_clauseDraft[0] || {}).id || '';
@@ -16881,7 +16922,7 @@ function renderReportsPage() {
   if (!_approvalsPending) { _approvalsPending = true;
     setTimeout(() => { _approvalsPending = false; refreshApprovals(); }, 0); }
   const rows = allReports();
-  const canEdit = isOwner();
+  const canEdit = canEditCompanySettings();
   const byProject = {};
   rows.forEach(({ p, r }) => { (byProject[p.id] = byProject[p.id] || { p, list: [] }).list.push(r); });
   const tab = reportsPageTab;
@@ -17084,7 +17125,7 @@ function openStyleMenu(anchorEl) {
 // first question is which job it belongs to — unless there is only one, in
 // which case asking would be theatre.
 function newReportFromPage() {
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
   if (!projects.length) { blToast('Create a project first', 'error'); return; }
   if (projects.length === 1) { startReportIn(projects[0].id); return; }
   renderReportProjectPick();
@@ -17746,7 +17787,7 @@ function renderReports() {
   const p = proj(); if (!p) return '';
   ensureWorkspaceFields(p);
   const reports = p.reports;
-  const canEdit = isOwner();
+  const canEdit = canEditJob(p);
 
   const cards = reports.map(r => reportCardHTML(p, r, canEdit)).join('');
 
@@ -19470,8 +19511,8 @@ function renderTabs() {
     </div>`;
   }).join('');
   const ph = p && p.phases.find(x => x.id === activePhaseId);
-  const removeBtn = (isOwner() && ph) ? `<button class="btn-phase-action remove" onclick="deletePhase('${ph.id}')">✕ Remove</button>` : '';
-  const addBtn    = isOwner() ? `<button class="btn-primary" style="padding:8px 16px;font-size:1rem" onclick="openPhaseModal()">+ Phase</button>` : '';
+  const removeBtn = (ph && (isOwner() || (isTeamMember() && phaseLevelFor(p, ph) === 'upload'))) ? `<button class="btn-phase-action remove" onclick="deletePhase('${ph.id}')">✕ Remove</button>` : '';
+  const addBtn    = canEditJob(p) ? `<button class="btn-primary" style="padding:8px 16px;font-size:1rem" onclick="openPhaseModal()">+ Phase</button>` : '';
   // + Phase lives at the far left of the bar; ✕ Remove stays on the right
   const addEl = document.getElementById('phaseNavAdd');
   if (addEl) { addEl.innerHTML = addBtn; addEl.style.display = addBtn ? '' : 'none'; }
@@ -19666,7 +19707,7 @@ function fillBulkMoveOptions() {
   sel.innerHTML = '<option value="">Move to\u2026</option>' +
     p.phases.filter(ph => !cur || ph.id !== cur.id)
       .map(ph => `<option value="${escHtml(ph.id)}">${escHtml(ph.name)}</option>`).join('') +
-    (isOwner() ? '<option value="__new__">+ New phase\u2026</option>' : '');
+    (canEditJob(p) ? '<option value="__new__">+ New phase\u2026</option>' : '');
   sel.disabled = sel.options.length < 2;
 }
 
@@ -20170,6 +20211,7 @@ function switchPhase(id) {
 async function deleteProject(projId, e) {
   if (e) { e.stopPropagation(); e.preventDefault(); }
   const p = projects.find(x => x.id === projId); if (!p) return;
+  if (!canDeleteJob(p)) { blToast('Deleting a job needs Upload access to every phase of it.'); return; }
   if (!await blConfirm(`Move "${p.name}" to Trash?`)) return;
   // Move all project photos to trash too
   p.phases.forEach(ph => {
@@ -21381,7 +21423,7 @@ function newStatusKey(label) {
 let _statusDraft = null;
 
 function openStatusesModal() {
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
   _statusDraft = libStatuses.map(s => ({ ...s, _orig: s.key }));
   renderStatusesModal();
   blOpenModal('statusesModal');
@@ -21552,7 +21594,8 @@ function closeStatusMenu() {
 function openStatusMenu(key, anchorEl, projectId, e) {
   if (e) { e.preventDefault(); e.stopPropagation(); }
   if (!libStatusMeta(key) && !projectId) return;
-  if (!isOwner()) return;
+  if (!canEditCompanySettings()) return;
+  if (projectId && !canEditJob(projects.find(x => x.id === projectId))) return;
   _statusMenu = { key, projectId: projectId || null };
   renderStatusMenu(anchorEl);
 }
@@ -21874,12 +21917,12 @@ function renderProjectsLibrary(container, list) {
         }
       }).join('')}
       <td class="lib-td-act lib-td-act2">
-        <button type="button" class="lib-row-del lib-row-edit"
+        ${canEditJob(p) ? `<button type="button" class="lib-row-del lib-row-edit"
             aria-label="Edit ${escHtml(p.name)}" title="Edit project"
-            onclick="event.stopPropagation();openEditModal('${p.id}')">${ICON_EDIT}</button>
-        <button type="button" class="lib-row-del"
+            onclick="event.stopPropagation();openEditModal('${p.id}')">${ICON_EDIT}</button>` : ''}
+        ${canDeleteJob(p) ? `<button type="button" class="lib-row-del"
             aria-label="Delete ${escHtml(p.name)}" title="Delete project"
-            onclick="event.stopPropagation();deleteProject('${p.id}',null)">${ICON_TRASH}</button>
+            onclick="event.stopPropagation();deleteProject('${p.id}',null)">${ICON_TRASH}</button>` : ''}
       </td>
     </tr>`;
   }).join('') : '';
@@ -21910,7 +21953,7 @@ function renderProjectsLibrary(container, list) {
         </div>
       </td>
       <td class="lib-td-act">
-        ${isOwner() ? `<button type="button" class="lib-row-del"
+        ${canEditCompanySettings() ? `<button type="button" class="lib-row-del"
             title="More" aria-label="More for ${escHtml(f.name)}"
             onclick="event.stopPropagation();openFolderMenu('${esc(f.id)}',this)">${ICON_DOTS}</button>` : ''}
       </td>
@@ -21943,10 +21986,10 @@ function renderProjectsLibrary(container, list) {
               menu: t.key === 'all' ? null : t.key,
               onclick: `setProjFilter('${t.key}')`,
             })),
-            isOwner() ? `<button type="button" class="fs-pill fs-pill-add"
+            canEditCompanySettings() ? `<button type="button" class="fs-pill fs-pill-add"
                                  onclick="openStatusesModal()"
                                  title="Add or edit statuses">+ Status</button>` : ''),
-          actions: isOwner()
+          actions: canEditCompanySettings()
             ? `<button type="button" class="fs-act primary" onclick="openNewProjModal()">+ New project</button>` +
               (libTreeGroupBy === 'folders'
                 ? `<button type="button" class="fs-act" onclick="promptNewFolder(${
@@ -22262,14 +22305,14 @@ function renderPhotosLibrary(ph, allPhases) {
         <button type="button" class="lib-row-del lib-row-share"
             aria-label="Share ${escHtml(img.name)}" title="Share photo"
             onclick="event.stopPropagation();libSharePhoto('${owner.id}',${i})">${ICON_SHARE}</button>
-        ${p.phases.length > 1 || isOwner() ? `<label class="lib-row-del lib-row-move" title="Move to another phase"
+        ${phaseLevelFor(p, owner) === 'upload' && (p.phases.length > 1 || canEditJob(p)) ? `<label class="lib-row-del lib-row-move" title="Move to another phase"
             onclick="event.stopPropagation()">${ICON_MOVE}
           <select aria-label="Move ${escHtml(img.name)} to another phase"
                   onchange="libMovePhoto('${owner.id}',${i},this.value); this.selectedIndex = 0;">
             <option value="" selected disabled>Move to…</option>
-            ${p.phases.filter(x => x.id !== owner.id).map(x =>
+            ${p.phases.filter(x => x.id !== owner.id && phaseLevelFor(p, x) === 'upload').map(x =>
               `<option value="${escHtml(x.id)}">${escHtml(x.name)}</option>`).join('')}
-            ${isOwner() ? `<option value="__new__">+ New phase…</option>` : ''}
+            ${canEditJob(p) ? `<option value="__new__">+ New phase…</option>` : ''}
           </select>
         </label>` : ''}
         <button type="button" class="lib-row-del lib-row-edit"
@@ -22312,7 +22355,7 @@ function renderPhotosLibrary(ph, allPhases) {
               ? `<button type="button" class="fs-tool fs-tool-primary"
                          onclick="document.getElementById('libFi-${ph.id}').click()"
                          title="Upload photos to ${escHtml(ph.name)}" aria-label="Upload photos to ${escHtml(ph.name)}">${ICON_UPLOAD}</button>` : '',
-            isOwner()
+            canEditJob(p)
               ? `<button type="button" class="fs-tool" onclick="openPhaseModal()"
                          title="New phase" aria-label="New phase">${ICON_FOLDER_PLUS}</button>` : '',
             ph
@@ -22344,7 +22387,7 @@ function renderPhotosLibrary(ph, allPhases) {
             (ph && shots.length ? `<button type="button" class="fs-pill fs-pill-select"
                                  onclick="startPhotoSelect()"
                                  title="Choose several photos">Select</button>` : '') +
-            (isOwner() ? `<button type="button" class="fs-pill fs-pill-add"
+            (canEditJob(p) ? `<button type="button" class="fs-pill fs-pill-add"
                                  onclick="openPhaseModal()"
                                  title="Add a phase to ${escHtml(p.name)}">+ Phase</button>` : '')),
         })}
@@ -22867,7 +22910,7 @@ function libTreeHead(idSuffix) {
     ${folderFilter ? `<button type="button" class="tree-find-x" aria-label="Clear"
               onclick="setFolderFilter('')">&#10005;</button>` : ''}
   </div>
-  ${libTreeGroupBy === 'folders' && isOwner() ? `
+  ${libTreeGroupBy === 'folders' && canEditCompanySettings() ? `
   <div class="tree-actions">
     <button type="button" class="tree-new" onclick="promptNewFolder(null)">
       ${ICON_FOLDER_PLUS}<span>New folder</span></button>
@@ -23393,7 +23436,7 @@ function fsProjectRows(x, currentId, countFor, depth) {
         <span class="fs-dot" title="${escHtml(libStatusName(x.status))}"
               style="background:${escHtml(libStatusColor(x.status))}"></span>
       </button>
-      ${libTreeGroupBy === 'folders' && isOwner() ? `<button type="button" class="tree-menu-btn"
+      ${libTreeGroupBy === 'folders' && canEditCompanySettings() ? `<button type="button" class="tree-menu-btn"
               aria-label="Move ${escHtml(x.name)}" title="Move to a folder"
               onclick="event.stopPropagation();openFolderMoveMenu('${esc(x.id)}',this)"
               >${ICON_DOTS}</button>` : ''}
@@ -23522,7 +23565,7 @@ function folderBranchHTML(f, depth, q, currentId, countFor) {
         <span class="tree-name">${escHtml(f.name)}</span>
         <span class="tree-count">${n}</span>
       </button>
-      ${isOwner() ? `<button type="button" class="tree-menu-btn"
+      ${canEditCompanySettings() ? `<button type="button" class="tree-menu-btn"
               aria-label="More for ${escHtml(f.name)}" title="More"
               onclick="event.stopPropagation();openFolderMenu('${esc(f.id)}',this)"
               >${ICON_DOTS}</button>` : ''}
@@ -23585,7 +23628,7 @@ async function promptNewFolder(parentId) {
 
 // Renaming happens on the row, the way it does in a file browser.
 function startRenameFolder(id) {
-  const f = folderById(id); if (!f || !isOwner()) return;
+  const f = folderById(id); if (!f || !canEditCompanySettings()) return;
   const row = document.querySelector(`.tree-folder[data-folder="${CSS.escape(id)}"] .tree-row`);
   if (!row) return;
   const nameEl = row.querySelector('.tree-name');

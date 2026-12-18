@@ -410,12 +410,27 @@ hidden recycle-bin entries — is kept exactly as the server has it. Files,
 video links, upload links and upload-link photos follow the same levels
 (`test/accesscheck.js`). The owner always has everything.
 
+A phase never set for someone falls back to that person's own level (the
+job's people-list entry, else their roster "New jobs" level), and only then
+to the group default, so a Field hand set to None or View is never lifted to
+Field's Upload. The recycle bin is filtered phase by phase: a deleted job shows
+only the phases the member could see, deleted phases and photos follow their
+phase, and emptying or restoring from a filtered copy never loses the rest.
+Report links and upload links are held to the same levels when created,
+listed and turned off, and a report link serves only files that are in its
+document, belong to the account and — for a member — that member may open
+(`test/memberrulescheck.js`). Billing is never read from, written to or
+returned in the shared document (an old stored block is left in place), and
+`/api/billing` gives non-owners no card, subscription id or Stripe key.
+
 Adding, removing, turning off or back on a member updates the live Stripe
 subscription straight away (fee line on the right tier, seat line at the right
 quantity, storage untouched). It only writes to Stripe when the subscription
 differs from the headcount, runs one at a time per account, and an outage is
 kept as a `seat-sync` row in `pending_cleanup` and retried every
 `SEAT_SYNC_RETRY_MS` (default 5 min) until it lands (`test/seatsynccheck.js`).
+A paying account's change made while the server has no Stripe settings stays
+owed and goes through once they are back (`test/seatconfigcheck.js`).
 
 ### The retired crew app
 
@@ -435,10 +450,32 @@ those sign-ins are ended at start-up. `field_devices` rows and
 
 If a crew still has photos waiting: open the old crew app with signal and keep
 it open until its count reaches zero, then give them a Build Logger sign-in.
-A phone whose sign-in already ended (a server that ran the first Dec 2026
-build, before this drain was added, signed every crew phone out) still has the
-photos on it, but they cannot be sent from that app any more: do not uninstall
-it, and ask Rudy before trying anything else.
+The `CREW_DRAIN_UNTIL` default of 2027-03-31 is a placeholder awaiting Rudy's
+confirmation; do not change it without that.
+
+**Phones already signed out.** A server that ran the first Dec 2026 build
+(910085c), before this drain existed, ended every crew sign-in at start-up.
+Whether that build ever reached a real server is not recorded here — ask Rudy
+before assuming either way. On such a phone the photos are still there: the
+old app clears its queue only after the server confirms a send, and signing
+out keeps the queue (it is filed under the company id, `owner`, in the
+`buildlogger-field` IndexedDB). But that app can only send after signing in
+again with the company email and crew code (`/api/field-login`), which no
+longer exists. The codes themselves are still stored (`accounts.field_code`).
+The options, safest first:
+
+1. **Do nothing to the phone.** Keep the old app installed and do not clear
+   its data or the phone's browser storage; the photos stay recoverable.
+2. **Owner-approved recovery sign-in (not built — needs Rudy's decision).** A
+   send-only `/api/field-login` that, before `CREW_DRAIN_UNTIL`, only for an
+   account whose owner has turned recovery on, and with the stored crew code,
+   issues the same drain sign-in as above: the phone can hand over its queue
+   and nothing else (no jobs, no reading). It does not bring the crew app back.
+   It needs from Rudy: yes/no, the end date, and whether the owner switch is
+   wanted (recommended) or a support-run switch.
+3. **By hand, one phone at a time.** Only for a debug build of the old app:
+   Android `chrome://inspect` or Safari's Web Inspector can read the IndexedDB
+   queue. Release builds from the stores cannot be inspected this way.
 
 Subs outside the company still send photos through per-project **upload
 links** (`/api/invites`, `/invite?t=…`), which land in `invite_uploads` and are

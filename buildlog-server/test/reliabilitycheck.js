@@ -57,7 +57,7 @@ const img = 'data:image/jpeg;base64,' + Buffer.from('fakejpeg').toString('base64
   const put = id => req('POST', '/api/blob', { id, mime: 'image/jpeg', data: Buffer.from('x' + id).toString('base64') }, own);
   for (const id of ['live', 'inTrash', 'inReport', 'inShare', 'inSnapshotOnly', 'orphan']) await put(id);
   // a share link that still works
-  await req('POST', '/api/reports/share', { projectId: 'p1', reportId: 'r1', title: 'R', html: '<p>x</p>', blobIds: ['inShare'] }, own);
+  await req('POST', '/api/reports/share', { projectId: 'p1', reportId: 'r1', title: 'R', html: '<p>x</p><img data-blob="inShare">', blobIds: ['inShare'] }, own);
   // the snapshot holds inSnapshotOnly; then the live data moves on without it
   await req('PUT', '/api/state', { projects: [{ id: 'p1', name: 'Job', phases: [{ id: 'a', name: 'A',
     photos: [{ id: 'x', blobId: 'inSnapshotOnly' }] }] }] }, own);

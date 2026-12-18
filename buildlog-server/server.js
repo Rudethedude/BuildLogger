@@ -1009,32 +1009,52 @@ function subBlobIds(accountId, member) {
 // canUpload so the screen and the server agree:
 //   · a member is on a job when its people list (p.members) has them, by their
 //     roster id ('srv' + member id) or by email address;
-//   · their level on a phase is phaseAccess[that id], or, if never set, the
-//     default of the group they were added to (General/Field upload, Sub view);
+//   · their level on a phase is phaseAccess[that id]; if never set, it is the
+//     person's own level (the job entry's `access`, else the roster's "New
+//     jobs" level for them), and only failing both the group's default —
+//     so a Field hand set to None or View is never lifted to the Field
+//     group's Upload;
 //   · not on the job at all means None on every phase.
+// The same rules apply inside the recycle bin: a deleted job, a deleted phase
+// and a deleted photo are each only as visible as they were before deletion.
 // The owner (and admin) always has everything; subs keep stateForSub.
 const ACCESS_RANK = { none: 0, view: 1, upload: 2 };
 const GROUP_DEFAULT_ACCESS = { owner: 'upload', consultant: 'upload', gc: 'view' };
+const validLevel = l => ACCESS_RANK[l] !== undefined;
 
 function memberEntries(p, member) {
   const mid = 'srv' + member.id;
   const email = String(member.email || '').trim().toLowerCase();
-  const keys = new Map();   // entry id -> group id
+  const keys = new Map();   // entry id -> { gid, access }
   const groups = p && p.members && typeof p.members === 'object' ? p.members : {};
   for (const [gid, list] of Object.entries(groups)) {
     (Array.isArray(list) ? list : []).forEach(m => {
       if (!m || m.id == null) return;
       const mine = String(m.id) === mid || (email && String(m.email || '').trim().toLowerCase() === email);
-      if (mine) keys.set(String(m.id), gid);
+      if (mine) keys.set(String(m.id), { gid, access: m.access });
     });
   }
   return keys;
 }
 
 function groupDefaultAccess(p, gid) {
-  const g = (Array.isArray(p.accessGroups) ? p.accessGroups : []).find(x => x && x.id === gid);
-  if (g && ACCESS_RANK[g.defaultAccess] !== undefined) return g.defaultAccess;
+  const g = (Array.isArray(p && p.accessGroups) ? p.accessGroups : []).find(x => x && x.id === gid);
+  if (g && validLevel(g.defaultAccess)) return g.defaultAccess;
   return GROUP_DEFAULT_ACCESS[gid] || 'view';
+}
+
+// One phase's level for a member, given the job's people list.
+function phaseLevel(p, ph, member, keys) {
+  keys = keys || memberEntries(p, member);
+  let best = 'none';
+  for (const [k, e] of keys) {
+    let lvl = ph && ph.phaseAccess ? ph.phaseAccess[k] : undefined;
+    if (!validLevel(lvl)) lvl = validLevel(e.access) ? e.access
+                            : validLevel(member.access) ? member.access
+                            : groupDefaultAccess(p, e.gid);
+    if (ACCESS_RANK[lvl] > ACCESS_RANK[best]) best = lvl;
+  }
+  return best;
 }
 
 // { listed, phases: { [phaseId]: level }, visible, anyUpload, allUpload }
@@ -1042,19 +1062,14 @@ function memberProjectAccess(p, member) {
   const keys = memberEntries(p, member);
   const phases = {};
   let anyView = false, anyUpload = false, allUpload = true;
-  (Array.isArray(p.phases) ? p.phases : []).forEach(ph => {
-    let best = 'none';
-    for (const [k, gid] of keys) {
-      let lvl = ph && ph.phaseAccess ? ph.phaseAccess[k] : undefined;
-      if (ACCESS_RANK[lvl] === undefined) lvl = groupDefaultAccess(p, gid);
-      if (ACCESS_RANK[lvl] > ACCESS_RANK[best]) best = lvl;
-    }
+  (Array.isArray(p && p.phases) ? p.phases : []).forEach(ph => {
+    const best = phaseLevel(p, ph, member, keys);
     phases[String(ph && ph.id)] = best;
     if (best !== 'none') anyView = true;
     if (best === 'upload') anyUpload = true; else allUpload = false;
   });
   const listed = keys.size > 0;
-  const empty = !(Array.isArray(p.phases) && p.phases.length);
+  const empty = !(Array.isArray(p && p.phases) && p.phases.length);
   return { listed, phases,
            visible: listed && (anyView || empty),
            anyUpload: listed && (anyUpload || empty),
@@ -1062,86 +1077,167 @@ function memberProjectAccess(p, member) {
 }
 
 const isMember = req => req.role === 'member' && !!req.member;
+const filteredProject = (p, acc) =>
+  ({ ...p, phases: (p.phases || []).filter(ph => acc.phases[String(ph.id)] !== 'none') });
 
-function trashProjectId(x) {
-  if (!x || typeof x !== 'object') return null;
-  if (x.project && x.project.id != null) return String(x.project.id);
-  return x.projectId != null ? String(x.projectId) : null;
+// Levels for everything the recycle bin can point at: phases of live jobs,
+// phases of deleted jobs, and deleted phases (judged against their job's
+// people list — live or deleted). Photo records carry projectId + phaseId.
+function trashLevels(state, member) {
+  const t = state.trash || {};
+  const jobs = new Map();
+  (Array.isArray(state.projects) ? state.projects : []).forEach(p => p && jobs.set(String(p.id), p));
+  (Array.isArray(t.projects) ? t.projects : []).forEach(x => {
+    if (x && x.project && x.project.id != null && !jobs.has(String(x.project.id))) jobs.set(String(x.project.id), x.project);
+  });
+  const level = new Map();   // 'projectId|phaseId' -> level
+  const key = (pid, phid) => String(pid) + '|' + String(phid);
+  jobs.forEach((p, pid) => {
+    const keys = memberEntries(p, member);
+    (p.phases || []).forEach(ph => ph && level.set(key(pid, ph.id), phaseLevel(p, ph, member, keys)));
+  });
+  (Array.isArray(t.phases) ? t.phases : []).forEach(x => {
+    if (!x || !x.phase) return;
+    const p = jobs.get(String(x.projectId));
+    level.set(key(x.projectId, x.phase.id), p ? phaseLevel(p, x.phase, member) : 'none');
+  });
+  return { get: (pid, phid) => level.get(key(pid, phid)) || 'none', jobs };
 }
-function memberSeesTrash(x, byId, member) {
-  if (x && x.project && typeof x.project === 'object') return memberProjectAccess(x.project, member).anyUpload;
-  const pid = trashProjectId(x);
-  const acc = pid && byId.get(pid);
-  if (!acc) return false;
-  const ph = x.phaseId != null ? acc.phases[String(x.phaseId)] : null;
-  return ph ? ph !== 'none' : acc.visible;
+
+// Per entry: what the member sees of it (null = nothing) and whether they
+// control it (may restore or empty it).
+function trashEntryAccess(kind, x, lv, member) {
+  if (!x || typeof x !== 'object') return { view: null, control: false };
+  if (kind === 'projects') {
+    if (!x.project || typeof x.project !== 'object') return { view: null, control: false };
+    const acc = memberProjectAccess(x.project, member);
+    return { view: acc.visible ? { ...x, project: filteredProject(x.project, acc) } : null,
+             control: acc.allUpload };
+  }
+  if (kind === 'phases') {
+    const l = x.phase ? lv.get(x.projectId, x.phase.id) : 'none';
+    return { view: l !== 'none' ? x : null, control: l === 'upload' };
+  }
+  const l = lv.get(x.projectId, x.phaseId);
+  return { view: l !== 'none' ? x : null, control: l === 'upload' };
 }
 
 // The member's view of the account: the jobs they are on, without the phases
-// set to None, and only the recycle-bin entries of what they can see.
+// set to None, and only the recycle-bin entries of what they can see — a
+// deleted job shows only the phases they could see before it was deleted.
+// Billing never leaves the server inside the document (see stripPrivate).
 function stateForMember(state, member) {
-  state = state || {};
-  const byId = new Map();
+  state = stripPrivate(state || {});
   const projects = [];
   (Array.isArray(state.projects) ? state.projects : []).forEach(p => {
     const acc = memberProjectAccess(p, member);
-    byId.set(String(p.id), acc);
-    if (!acc.visible) return;
-    projects.push({ ...p, phases: (p.phases || []).filter(ph => acc.phases[String(ph.id)] !== 'none') });
+    if (acc.visible) projects.push(filteredProject(p, acc));
   });
-  const trash = { photos: [], phases: [], projects: [] };
+  const lv = trashLevels(state, member);
   const t = state.trash || {};
+  const trash = { photos: [], phases: [], projects: [] };
   ['photos', 'phases', 'projects'].forEach(k => {
-    trash[k] = (Array.isArray(t[k]) ? t[k] : []).filter(x => memberSeesTrash(x, byId, member));
+    (Array.isArray(t[k]) ? t[k] : []).forEach(x => {
+      const a = trashEntryAccess(k, x, lv, member);
+      if (a.view) trash[k].push(a.view);
+    });
   });
   return { ...state, projects, trash };
+}
+
+// Rebuild one job from the server's copy plus the member's edits: only Upload
+// phases come from the member; View/None phases, the people list and access
+// settings stay as the server has them.
+function mergeMemberJob(sp, ip, acc) {
+  const incPhases = new Map((Array.isArray(ip.phases) ? ip.phases : [])
+    .filter(ph => ph && ph.id != null).map(ph => [String(ph.id), ph]));
+  const phases = [];
+  (sp.phases || []).forEach(sph => {
+    const pid = String(sph.id);
+    const iph = incPhases.get(pid);
+    incPhases.delete(pid);
+    if (acc.phases[pid] !== 'upload') { phases.push(sph); return; }
+    if (!iph) return;                                        // an upload phase may be removed
+    phases.push({ ...iph, phaseAccess: sph.phaseAccess });  // their own level is not theirs to raise
+  });
+  incPhases.forEach(iph => phases.push(iph));                // phases they added
+  return { ...ip, members: sp.members, accessGroups: sp.accessGroups, phases };
 }
 
 // A member's save, made safe before the normal merge sees it. Everything the
 // member cannot change is put back exactly as the server has it — jobs they
 // are not on, phases they can only view or not see, each job's people and
-// access settings — so a save from their (filtered) copy can neither change
-// nor delete it. What they may change comes from their copy.
+// access settings, and the full copies inside the recycle bin — so a save
+// from their (filtered) copy can neither change nor delete it.
 function memberWrite(serverState, incoming, member) {
   serverState = serverState || {};
+  incoming = stripPrivate(incoming || {});
   const incProjects = new Map((Array.isArray(incoming.projects) ? incoming.projects : [])
     .filter(p => p && p.id != null).map(p => [String(p.id), p]));
-  const byId = new Map();
+  const st = serverState.trash || {};
+  const trashedJob = new Map();
+  (Array.isArray(st.projects) ? st.projects : []).forEach(x => {
+    if (x && x.project && x.project.id != null) trashedJob.set(String(x.project.id), x.project);
+  });
   const out = [];
   (Array.isArray(serverState.projects) ? serverState.projects : []).forEach(sp => {
     const id = String(sp.id);
     const acc = memberProjectAccess(sp, member);
-    byId.set(id, acc);
     const ip = incProjects.get(id);
     incProjects.delete(id);
     if (!acc.anyUpload) { out.push(sp); return; }           // not theirs to change
     if (!ip) { if (!acc.allUpload) out.push(sp); return; }  // deleting a job needs upload on all of it
-    const incPhases = new Map((Array.isArray(ip.phases) ? ip.phases : [])
-      .filter(ph => ph && ph.id != null).map(ph => [String(ph.id), ph]));
-    const phases = [];
-    (sp.phases || []).forEach(sph => {
-      const pid = String(sph.id);
-      const iph = incPhases.get(pid);
-      incPhases.delete(pid);
-      if (acc.phases[pid] !== 'upload') { phases.push(sph); return; }
-      if (!iph) return;                                        // an upload phase may be removed
-      phases.push({ ...iph, phaseAccess: sph.phaseAccess });  // their own level is not theirs to raise
-    });
-    // Phases they added on a job they can work on.
-    incPhases.forEach(iph => phases.push(iph));
-    out.push({ ...ip, members: sp.members, accessGroups: sp.accessGroups, phases });
+    out.push(mergeMemberJob(sp, ip, acc));
   });
-  // Jobs that are new to the server: a member may start one.
-  incProjects.forEach(ip => out.push(ip));
-  // Recycle bin: entries the member cannot see stay; the rest are theirs.
-  const t = serverState.trash || {}, it = incoming.trash || {};
+  // Jobs not live on the server: a job restored from the bin is rebuilt from
+  // the bin's full copy (their copy of it was filtered); anything else is new.
+  incProjects.forEach((ip, id) => {
+    const base = trashedJob.get(id);
+    if (!base) { out.push(ip); return; }
+    const acc = memberProjectAccess(base, member);
+    if (!acc.anyUpload) return;                              // not theirs to restore: stays in the bin
+    out.push(mergeMemberJob(base, ip, acc));
+  });
+  const live = new Set(out.map(p => String(p.id)));
+  const livePhase = new Set();
+  out.forEach(p => (p.phases || []).forEach(ph => ph && livePhase.add(String(p.id) + '|' + String(ph.id))));
+
+  // Recycle bin. A server entry the member cannot see, or sees but may not
+  // empty, stays exactly as stored (never their filtered copy). An entry they
+  // control may go (restored or emptied). New entries are taken only when
+  // they record something the member really removed.
+  const lv = trashLevels(serverState, member);
+  const it = incoming.trash || {};
   const trash = {};
   ['photos', 'phases', 'projects'].forEach(k => {
-    const hidden = (Array.isArray(t[k]) ? t[k] : []).filter(x => !memberSeesTrash(x, byId, member));
-    const seen = new Set(hidden.map(x => x && x.id));
-    trash[k] = hidden.concat((Array.isArray(it[k]) ? it[k] : []).filter(x => !seen.has(x && x.id)));
+    const inc = new Map((Array.isArray(it[k]) ? it[k] : []).filter(x => x && x.id != null).map(x => [String(x.id), x]));
+    const list = [];
+    (Array.isArray(st[k]) ? st[k] : []).forEach(x => {
+      const id = x && x.id != null ? String(x.id) : null;
+      const a = trashEntryAccess(k, x, lv, member);
+      if (id) inc.delete(id);
+      const restored = k === 'projects' && x && x.project && live.has(String(x.project.id));
+      const kept = id && it[k] && (Array.isArray(it[k]) ? it[k] : []).some(y => y && String(y.id) === id);
+      if (!a.view || kept || !(a.control || restored)) list.push(x);
+    });
+    inc.forEach(x => {
+      if (k === 'projects') { if (x.project && !live.has(String(x.project.id))) list.push(x); return; }
+      if (k === 'phases') { if (x.phase && !livePhase.has(String(x.projectId) + '|' + String(x.phase.id))) list.push(x); return; }
+      list.push(x);
+    });
+    trash[k] = list;
   });
   return { ...incoming, projects: out, trash };
+}
+
+// Billing is the account's private record (accounts table, /api/billing for
+// the owner). Older app versions saved a billing block inside the shared
+// document; it is never sent back out, and never taken in from a save. What
+// is already stored is left where it is — it is simply not read or returned.
+function stripPrivate(doc) {
+  if (!doc || typeof doc !== 'object' || !('billing' in doc)) return doc;
+  const { billing, ...rest } = doc;
+  return rest;
 }
 
 function readState(accountId) {
@@ -1171,6 +1267,7 @@ app.get('/api/state', auth, fullOnly, (req, res) => {
   let data = row ? JSON.parse(row.data) : null;
   if (data && req.role === 'sub') data = stateForSub(data, req.member);
   else if (data && isMember(req)) data = stateForMember(data, req.member);
+  else if (data) data = stripPrivate(data);   // the owner's billing comes from /api/billing
   res.json({ data, updatedAt: row ? row.updated_at : null });
 });
 
@@ -1253,7 +1350,9 @@ function mergeState(server, incoming) {
 }
 
 app.put('/api/state', auth, fullOnly, canWrite, (req, res) => {
-  const incoming = req.body || {};
+  // A billing block in a save (older app versions sent one) is never taken in;
+  // the billing record is the accounts table.
+  const incoming = stripPrivate(req.body || {});
   // A client that has been offline sends merge:true so its save is folded into
   // whatever other devices have written in the meantime.
   if (incoming && incoming.__merge) {
@@ -1293,12 +1392,17 @@ app.put('/api/state', auth, fullOnly, canWrite, (req, res) => {
     }
     return fastForward
       ? res.json({ ok: true, savedAt, merged: false })
-      : res.json({ ok: true, savedAt, merged: true, state: mergedObj });
+      : res.json({ ok: true, savedAt, merged: true, state: stripPrivate(mergedObj) });
   }
 
   // A member's whole-document save is still only ever applied to what they
   // may change.
-  const data = JSON.stringify(isMember(req) ? memberWrite(readState(req.account.id), incoming, req.member) : incoming);
+  const stored = readState(req.account.id);
+  const safe = isMember(req) ? memberWrite(stored, incoming, req.member) : incoming;
+  // A billing block an older app version left in the stored document is kept
+  // where it is (never read or sent back out), not wiped by a whole save.
+  if (stored && stored.billing !== undefined) safe.billing = stored.billing;
+  const data = JSON.stringify(safe);
   const exists = db.prepare(`SELECT account_id FROM states WHERE account_id=?`).get(req.account.id);
   if (exists) {
     db.prepare(`UPDATE states SET data=?, updated_at=? WHERE account_id=?`).run(data, now(), req.account.id);
@@ -1735,9 +1839,17 @@ const seatSyncDone = accountId =>
 
 async function reconcileSeats(accountId) {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(accountId);
-  // Nothing to bring into line: no Stripe here, the account is gone, or it is
-  // not paying yet (checkout prices whatever the headcount is on the day).
-  if (!stripe || !a || !a.stripe_sub_id || !subIsLive(a)) { seatSyncDone(accountId); return true; }
+  // Nothing to bring into line: the account is gone, or it is not paying
+  // (checkout prices whatever the headcount is on the day).
+  if (!a || !a.stripe_sub_id || !subIsLive(a)) { seatSyncDone(accountId); return true; }
+  // A paying account while this server cannot reach Stripe (key or prices
+  // missing — a bad deploy, a rotated key): the change is still owed. It is
+  // kept and retried, and goes through once the configuration is back.
+  if (!stripe || !stripeReady()) {
+    const msg = 'Stripe is not configured on this server';
+    seatSyncOwed(a.id, msg);
+    return msg;
+  }
   touchSeatCount(a);   // keeps the tier (a.plan) in step with the headcount
   try {
     const people = seatsUsed(a.id);
@@ -1777,6 +1889,9 @@ async function retrySeatSyncs() {
 }
 const _seatRetry = setInterval(() => { retrySeatSyncs().catch(() => {}); }, SEAT_SYNC_RETRY_MS);
 if (_seatRetry.unref) _seatRetry.unref();
+// And shortly after start, so changes owed through a restart (for instance one
+// that restored a missing Stripe key) are not left for a whole interval.
+setTimeout(() => { retrySeatSyncs().catch(() => {}); }, Math.min(SEAT_SYNC_RETRY_MS, 5000)).unref?.();
 
 // Is this subscription one we should still treat as paying?
 function subIsLive(a) {
@@ -1804,6 +1919,25 @@ function uploadsAllowed(a) {
 
 app.get('/api/billing', auth, fullOnly, async (req, res) => {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  // Team members and subs get the status the app needs to behave (are uploads
+  // open, is the account paying, the tier and headcount) — never the card,
+  // the Stripe subscription id, its renewal date or the Stripe keys. Those
+  // are the owner's.
+  if (req.role !== 'owner') {
+    return res.json({
+      plan: a.plan || 'crew',
+      seats: seatState(a),
+      youAre: req.role,
+      trialEnds: a.trial_ends,
+      card: null,
+      blocks: a.storage_blocks || 0,
+      subscription: { id: null, status: a.sub_status || null, periodEnd: null,
+                      cancelAtPeriodEnd: false, live: subIsLive(a) },
+      uploads: uploadsAllowed(a),
+      stripe: { configured: stripeReady(), publishableKey: '', pricing: null,
+                storagePrice: STORAGE_PRICE_USD, subsFrom: SUBS_FROM },
+    });
+  }
   res.json({
     plan: a.plan || 'crew',
     seats: seatState(a),
@@ -2836,6 +2970,15 @@ app.get('/api/invites', auth, fullOnly, canWrite, (req, res) => {
 });
 
 app.post('/api/invites/:id/revoke', auth, fullOnly, canWrite, (req, res) => {
+  // A team member may turn off only links they could have sent: Upload on
+  // that job (and phase).
+  if (isMember(req)) {
+    const inv = db.prepare(`SELECT project_id, phase_id FROM invites WHERE account_id=? AND id=?`)
+      .get(req.account.id, Number(req.params.id));
+    if (!inv || memberLevel(req.account.id, req.member, inv.project_id, inv.phase_id) !== 'upload') {
+      return res.status(404).json({ error: 'No such link' });
+    }
+  }
   db.prepare(`UPDATE invites SET revoked=1 WHERE account_id=? AND id=?`).run(req.account.id, Number(req.params.id));
   res.json({ ok: true });
 });
@@ -2926,9 +3069,18 @@ app.post('/api/reports/share', auth, fullOnly, canWrite, (req, res) => {
   }
   // Only the photos that are actually in this document can be fetched through
   // the link, so a share can never be used to walk the account's library.
+  // The list the app sends is checked, not trusted: an id has to appear in
+  // the document itself (data-blob="…"), be a file of this account, and —
+  // for a team member — be a file they may open themselves.
   const ids = Array.isArray(b.blobIds) ? b.blobIds : [];
+  const inDoc = new Set();
+  html.replace(/data-blob="([A-Za-z0-9_-]+)"/g, (m, id) => { inDoc.add(id); return m; });
+  const mayOpen = isMember(req) ? memberBlobIds(req.account.id, req.member) : null;
+  const ofAccount = db.prepare(`SELECT 1 FROM blobs WHERE account_id=? AND id=?`);
   const blobIds = [...new Set(ids.map(x => String(x).replace(/[^a-zA-Z0-9_-]/g, ''))
-    .filter(Boolean))].slice(0, 400);
+    .filter(Boolean))]
+    .filter(id => inDoc.has(id) && (!mayOpen || mayOpen.has(id)) && !!ofAccount.get(req.account.id, id))
+    .slice(0, 400);
   const days = Math.max(1, Math.min(365, parseInt(b.days, 10) || SHARE_TTL_DAYS));
   const token = crypto.randomBytes(24).toString('base64url');
   const expires = new Date(Date.now() + days * 86400000).toISOString();
@@ -2948,9 +3100,11 @@ app.post('/api/reports/share', auth, fullOnly, canWrite, (req, res) => {
 
 // Every link this account has out, so the app can show what has been opened
 // and what has been approved.
+// A team member sees only the links for jobs they can see.
 app.get('/api/shares', auth, fullOnly, canWrite, (req, res) => {
-  const rows = db.prepare(`SELECT * FROM shares WHERE account_id=? AND revoked=0
+  let rows = db.prepare(`SELECT * FROM shares WHERE account_id=? AND revoked=0
                            ORDER BY created_at DESC LIMIT 500`).all(req.account.id);
+  if (isMember(req)) rows = rows.filter(r => memberLevel(req.account.id, req.member, r.project_id) !== 'none');
   const origin = originOf(req);
   res.json({ shares: rows.map(r => sharePublic(r, origin)) });
 });
@@ -2959,7 +3113,10 @@ app.post('/api/shares/:token/revoke', auth, fullOnly, canWrite, (req, res) => {
   const t = String(req.params.token || '');
   const row = db.prepare(`SELECT * FROM shares WHERE token=? AND account_id=?`)
     .get(t, req.account.id);
-  if (!row) return res.status(404).json({ error: 'No such link' });
+  // Same answer as a missing link for a job the member cannot see.
+  if (!row || (isMember(req) && memberLevel(req.account.id, req.member, row.project_id) === 'none')) {
+    return res.status(404).json({ error: 'No such link' });
+  }
   db.prepare(`UPDATE shares SET revoked=1 WHERE id=?`).run(row.id);
   res.json({ ok: true });
 });
