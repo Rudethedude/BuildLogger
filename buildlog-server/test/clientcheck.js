@@ -1,5 +1,5 @@
 // App page checks for the Codex follow-up (Dec 2026): findings 3, 8, 23 and
-// photos from before company tagging. (12 and 16 were the crew app, retired.) Needs jsdom + fake-indexeddb (as smoke.js):
+// photos from before company tagging. (12 and 16 were about a separate crew app, since removed.) Needs jsdom + fake-indexeddb (as smoke.js):
 //   node test/clientcheck.js
 const fs = require('fs'), nodeCrypto = require('crypto');
 require('fake-indexeddb/auto');

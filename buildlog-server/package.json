@@ -19,7 +19,6 @@
     "test:seat-sync": "node test/seatsynccheck.js",
     "test:access": "node test/accesscheck.js",
     "test:isolation": "node test/isolationcheck.js",
-    "test:crew-drain": "node test/crewdraincheck.js",
     "test:growth": "node test/growthcheck.js",
     "test:member-rules": "node test/memberrulescheck.js",
     "test:member-ui": "node test/memberuicheck.js",

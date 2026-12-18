@@ -371,7 +371,7 @@ BuildLogger is one app, shipped three ways from one source page:
 | `buildlog-app/` | Capacitor app (iOS/Android) | `www/index.html` is a copy of the source |
 
 The office and the field crew use the same app; each person has their own
-sign-in and is one seat. The old separate crew app (`buildlog-field-app/`, `public/field.html`, crew-code sign-in) was retired in Dec 2026.
+sign-in and is one seat. There is no separate crew app.
 
 ```
 npm run sync          # copy the source into the app's www/
@@ -432,50 +432,6 @@ kept as a `seat-sync` row in `pending_cleanup` and retried every
 A paying account's change made while the server has no Stripe settings stays
 owed and goes through once they are back (`test/seatconfigcheck.js`).
 
-### The retired crew app
-
-The separate crew app and its shared access code (`/field`, `/api/field-login`,
-`/api/field-code`) were retired in Dec 2026; no phone can sign in to it.
-
-Crew phones keep photos taken offline in their own queue (IndexedDB) and only
-drop them once the server confirms it has them, so a phone that was signed in
-at the switch still holds them. Until `CREW_DRAIN_UNTIL` (default
-2027-03-31) such a phone keeps a **send-only** route: `GET /api/field/bootstrap`
-tells it the app is retired and shows no jobs, and `POST /api/field/photos`
-(plus `/api/blob/:id/raw` for clips) takes its queue into `invite_uploads`,
-where the office app files it like upload-link photos. That sign-in can read
-nothing and cannot sign in again (`test/crewdraincheck.js`). After the date,
-those sign-ins are ended at start-up. `field_devices` rows and
-`accounts.field_code` are kept, never deleted.
-
-If a crew still has photos waiting: open the old crew app with signal and keep
-it open until its count reaches zero, then give them a Build Logger sign-in.
-The `CREW_DRAIN_UNTIL` default of 2027-03-31 is a placeholder awaiting Rudy's
-confirmation; do not change it without that.
-
-**Phones already signed out.** A server that ran the first Dec 2026 build
-(910085c), before this drain existed, ended every crew sign-in at start-up.
-Whether that build ever reached a real server is not recorded here — ask Rudy
-before assuming either way. On such a phone the photos are still there: the
-old app clears its queue only after the server confirms a send, and signing
-out keeps the queue (it is filed under the company id, `owner`, in the
-`buildlogger-field` IndexedDB). But that app can only send after signing in
-again with the company email and crew code (`/api/field-login`), which no
-longer exists. The codes themselves are still stored (`accounts.field_code`).
-The options, safest first:
-
-1. **Do nothing to the phone.** Keep the old app installed and do not clear
-   its data or the phone's browser storage; the photos stay recoverable.
-2. **Owner-approved recovery sign-in (not built — needs Rudy's decision).** A
-   send-only `/api/field-login` that, before `CREW_DRAIN_UNTIL`, only for an
-   account whose owner has turned recovery on, and with the stored crew code,
-   issues the same drain sign-in as above: the phone can hand over its queue
-   and nothing else (no jobs, no reading). It does not bring the crew app back.
-   It needs from Rudy: yes/no, the end date, and whether the owner switch is
-   wanted (recommended) or a support-run switch.
-3. **By hand, one phone at a time.** Only for a debug build of the old app:
-   Android `chrome://inspect` or Safari's Web Inspector can read the IndexedDB
-   queue. Release builds from the stores cannot be inspected this way.
 
 Subs outside the company still send photos through per-project **upload
 links** (`/api/invites`, `/invite?t=…`), which land in `invite_uploads` and are

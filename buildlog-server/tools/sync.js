@@ -8,9 +8,8 @@
      buildlog-app/www/index.html         copy for the iOS and Android apps
                                          (then `npx cap sync` puts it in both)
 
-   The office and the field crew use this same app; the separate crew app was
-   retired in Dec 2026. Editing one copy and forgetting the other is the
-   failure this script exists to prevent.
+   The office and the field crew use this same app. Editing one copy and
+   forgetting the other is the failure this script exists to prevent.
 
      node tools/sync.js            copy the source into every destination
      node tools/sync.js --check    report drift and exit non-zero, for CI

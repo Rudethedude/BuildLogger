@@ -124,19 +124,6 @@ try { db.exec(`ALTER TABLE accounts ADD COLUMN card_json TEXT`); } catch (e) {}
 try { db.exec(`ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'`); } catch (e) {}
 // Stripe links an account to a customer and a subscription. sub_status mirrors
 // what Stripe reports; nothing here is the source of truth for money.
-try { db.exec(`ALTER TABLE accounts ADD COLUMN field_code TEXT`); } catch (e) {}
-db.exec(`
-  CREATE TABLE IF NOT EXISTS field_devices (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    account_id INTEGER NOT NULL REFERENCES accounts(id),
-    token TEXT NOT NULL,
-    name TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    last_seen TEXT,
-    photos_sent INTEGER NOT NULL DEFAULT 0
-  );
-  CREATE INDEX IF NOT EXISTS idx_fielddev_acct ON field_devices(account_id);
-`);
 try { db.exec(`ALTER TABLE accounts ADD COLUMN stripe_customer_id TEXT`); } catch (e) {}
 try { db.exec(`ALTER TABLE accounts ADD COLUMN stripe_sub_id TEXT`); } catch (e) {}
 try { db.exec(`ALTER TABLE accounts ADD COLUMN sub_status TEXT`); } catch (e) {}
@@ -160,21 +147,6 @@ try { db.exec(`ALTER TABLE accounts ADD COLUMN seats_added_n INTEGER NOT NULL DE
 try { db.exec(`ALTER TABLE accounts ADD COLUMN billed_people INTEGER`); } catch (e) {}
 try { db.exec(`ALTER TABLE accounts ADD COLUMN people_added_since TEXT`); } catch (e) {}
 try { db.exec(`ALTER TABLE accounts ADD COLUMN people_notified_at TEXT`); } catch (e) {}
-// The crew member's name, normalised, so one person is one seat however many
-// times they sign in or change handset.
-try { db.exec(`ALTER TABLE field_devices ADD COLUMN name_key TEXT`); } catch (e) {}
-try { db.exec(`UPDATE field_devices SET name_key = LOWER(TRIM(name)) WHERE name_key IS NULL`); } catch (e) {}
-// The separate crew app (sign-in with the company email + a crew code) was
-// retired in Dec 2026: crews now use the main app as team members with their
-// own sign-in, and nobody can sign in to the crew app any more. Crew phones
-// hold photos taken offline in their own queue and only drop them once the
-// server has them, so a phone that was still signed in keeps a narrow way to
-// send that queue until CREW_DRAIN_UNTIL (see "Retired crew app" further
-// down). Its seat is not counted. After that date its sign-in is ended.
-// field_devices rows and accounts.field_code are kept, never deleted.
-const CREW_DRAIN_UNTIL = Date.parse(process.env.CREW_DRAIN_UNTIL || '2027-03-31T23:59:59Z') || 0;
-const crewDrainOpen = () => Date.now() <= CREW_DRAIN_UNTIL;
-if (!crewDrainOpen()) { try { db.exec(`DELETE FROM sessions WHERE scope='field'`); } catch (e) {} }
 
 // People who sign in to this company's account with their own email. The owner
 // is the accounts row itself and is not listed here. A 'member' holds a seat
@@ -213,9 +185,6 @@ db.exec(`CREATE TABLE IF NOT EXISTS pending_cleanup (
   last_try TEXT,
   last_error TEXT
 )`);
-// A crew batch's own id, so a resend after a lost reply is recognised, not stored twice.
-try { db.exec(`ALTER TABLE invite_uploads ADD COLUMN batch_key TEXT`); } catch (e) {}
-try { db.exec(`CREATE INDEX IF NOT EXISTS invite_uploads_batch ON invite_uploads(account_id, batch_key)`); } catch (e) {}
 // One roster, so a person is a person: what they do, how to reach them, and
 // what new jobs give them. The old Default Crew list lived only in the browser;
 // these columns are where it moved to.
@@ -470,9 +439,7 @@ function createSession(accountId, scope = 'full', memberId = null) {
 }
 
 // A session nobody has used for this long is ended.
-// A retired crew phone can sit in a van for weeks; its sign-in only lets it
-// hand over photos it already holds (see "Retired crew app").
-const SESSION_IDLE_DAYS = { full: 30, field: 120 };
+const SESSION_IDLE_DAYS = { full: 30 };
 
 // Ends every session belonging to one person: the owner's own sign-ins, or one
 // team member's. keepToken survives, so changing a password doesn't sign you
@@ -2687,7 +2654,7 @@ async function storeBlob(account, id, buf, mime, res) {
 // memory as a string before decoding, which a 150MB clip will not survive on a
 // small box. Videos come through here; photos keep using the JSON route.
 app.post('/api/blob/:id/raw',
-  auth, fullOrCrewDrain, canWrite,
+  auth, fullOnly, canWrite,
   express.raw({ type: () => true, limit: VIDEO_MAX_BYTES + 1024 * 1024 }),
   async (req, res) => {
     const allowed = uploadsAllowed(req.account);
@@ -2962,7 +2929,7 @@ app.post('/api/invites', auth, fullOnly, canWrite, async (req, res) => {
 app.get('/api/invites', auth, fullOnly, canWrite, (req, res) => {
   const rows = db.prepare(
     `SELECT id, email, name, project_id, project_name, phase_id, phase_name, expires_at, created_at, revoked, used_count
-       FROM invites WHERE account_id=? AND token NOT LIKE 'field-crew:%'
+       FROM invites WHERE account_id=?
       ORDER BY id DESC LIMIT 100`).all(req.account.id);
   res.json({ invites: isMember(req)
     ? rows.filter(r => memberLevel(req.account.id, req.member, r.project_id, r.phase_id) !== 'none')
@@ -3237,92 +3204,6 @@ app.post('/api/invite/:token/photos', (req, res) => {
   res.json({ ok: true, received: clean.length });
 });
 
-// ── Retired crew app: send-only drain ───────────────────────────────────────
-// The separate crew app was retired in Dec 2026. Phones that were signed in to
-// it may still hold photos taken offline; that app keeps them until the server
-// confirms it has them, so they are not lost — but they need somewhere to go.
-// Until CREW_DRAIN_UNTIL, such a phone can do exactly two things: send its
-// queued photos (and the video clips they point at), which land in the same
-// queue upload-link photos use and are filed by the office app; and open, where
-// it is told the app is retired and shown no jobs. It cannot sign in again,
-// see any job, or read anything. This is not the crew app coming back: there
-// is no sign-in, no app, and no new photos can be pointed at a job.
-const CREW_RETIRED_NOTE = 'The separate crew app has been retired. Photos still waiting on this phone ' +
-  'are being sent to the office — keep this app open until none are left, then use Build Logger ' +
-  'with your own sign-in (ask the office for one).';
-
-function crewDrain(req, res, next) {
-  if (req.scope !== 'field') return res.status(403).json({ error: 'Field session required' });
-  if (!crewDrainOpen()) return res.status(410).json({ error: CREW_RETIRED_NOTE });
-  next();
-}
-function fullOrCrewDrain(req, res, next) {
-  if (req.scope === 'field') return crewDrain(req, res, next);
-  return fullOnly(req, res, next);
-}
-function crewDrainInviteId(accountId) {
-  const token = 'field-crew:' + accountId;
-  const row = db.prepare(`SELECT id FROM invites WHERE token=?`).get(token);
-  if (row) return row.id;
-  const info = db.prepare(
-    `INSERT INTO invites (account_id, token, email, name, project_id, project_name, created_at, revoked)
-     VALUES (?,?,?,?,?,?,?,1)`)
-    .run(accountId, token, '', 'Field crew', '', '', now());
-  return Number(info.lastInsertRowid);
-}
-
-app.get('/api/field/bootstrap', auth, crewDrain, (req, res) => {
-  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
-  res.json({ projects: [], company: req.account.company, accountId: req.account.id,
-             name: (dev && dev.name) || '', retired: true,
-             uploads: { ok: false, reason: CREW_RETIRED_NOTE } });
-});
-
-app.post('/api/field/photos', auth, crewDrain, (req, res) => {
-  const b = req.body || {};
-  const projectId = String(b.projectId || '');
-  const phaseId = String(b.phaseId || '');
-  if (!projectId) return res.status(400).json({ error: 'No project chosen' });
-  const photos = Array.isArray(b.photos) ? b.photos : [];
-  const clean = photos.slice(0, 40).map(p => {
-    const rec = {
-      src:   String(p.src || ''),
-      name:  String(p.name || 'field-photo.jpg').slice(0, 120),
-      date:  String(p.date || '').slice(0, 40),
-      size:  String(p.size || '').slice(0, 20),
-      bytes: Number(p.bytes) || 0,
-      gps:   p.gps ? String(p.gps).slice(0, 60) : '',
-    };
-    if (p.kind === 'video') {
-      rec.kind = 'video';
-      rec.blobId = String(p.blobId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      rec.mime = cleanMime(p.mime, 'video/mp4') || 'video/mp4';
-      rec.duration = Number(p.duration) || 0;
-      rec.poster = String(p.poster || '').startsWith('data:image/') ? String(p.poster) : '';
-      rec.src = '';
-    }
-    return rec;
-  }).filter(p => p.kind === 'video'
-    ? !!p.blobId && !!db.prepare(`SELECT id FROM blobs WHERE account_id=? AND id=?`).get(req.account.id, p.blobId)
-    : p.src.startsWith('data:image/'));
-  if (!clean.length) return res.status(400).json({ error: 'No usable photos or video in that upload' });
-  const dev = db.prepare(`SELECT name FROM field_devices WHERE token=?`).get(req.token);
-  const payload = JSON.stringify({ projectId, phaseId, uploader: (dev && dev.name) || 'Field crew',
-                                   source: 'field', photos: clean });
-  if (payload.length > INVITE_UPLOAD_LIMIT) {
-    return res.status(413).json({ error: 'That batch is too large — send fewer photos at a time.' });
-  }
-  // A resend after a lost reply carries the same batch id: recognised, not stored twice.
-  const batchKey = String(b.batchId || '').slice(0, 200);
-  if (batchKey && db.prepare(`SELECT id FROM invite_uploads WHERE account_id=? AND batch_key=?`)
-                    .get(req.account.id, batchKey)) {
-    return res.json({ ok: true, received: clean.length, duplicate: true });
-  }
-  db.prepare(`INSERT INTO invite_uploads (account_id, invite_id, payload, created_at, batch_key) VALUES (?,?,?,?,?)`)
-    .run(req.account.id, crewDrainInviteId(req.account.id), payload, now(), batchKey || null);
-  console.log(`Account ${req.account.id}: ${clean.length} queued photo(s) from a retired crew phone`);
-  res.json({ ok: true, received: clean.length });
-});
 
 // ── App side: pull uploads in, acknowledge once merged ───────────────────────
 app.get('/api/invite-uploads', auth, fullOnly, canWrite, (req, res) => {
@@ -3450,7 +3331,7 @@ app.get('/api/admin/accounts/:id/export', auth, fullOnly, adminOnly, (req, res) 
 // subscription is cancelled outright, not at period end: nobody is left to use
 // what they would be paying for.
 const ACCOUNT_TABLES = ['sessions', 'snapshots', 'states', 'blobs', 'shares',
-  'invite_uploads', 'invites', 'field_devices', 'members'];
+  'invite_uploads', 'invites', 'members'];
 async function purgeAccount(id) {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
   if (!a) return false;

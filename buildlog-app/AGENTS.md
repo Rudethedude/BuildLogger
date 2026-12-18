@@ -1,7 +1,7 @@
 # BuildLogger — notes for AI assistants (Android Studio Gemini, Claude in Xcode)
 
 One product — the website, the iOS app and the Android app — from ONE source page. Keep them identical.
-The office and the field crew use this same app. The old separate crew app (`buildlog-field-app/`, `public/field.html`, crew-code sign-in) was retired in Dec 2026.
+The office and the field crew use this same app; there is no separate crew app.
 
 **Before any work, `git pull` and read `AGENT-SYNC.md` at the repo root** (shared
 log for the Xcode, Android Studio and PC sessions). Add a line to it when you finish.

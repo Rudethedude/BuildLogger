@@ -79,7 +79,7 @@ function writeState(patch) {
 
 // Tables the server cannot run without. If a "restored" database is missing
 // any of these, the restore is a failure no matter how cleanly it parsed.
-const REQUIRED_TABLES = ['accounts', 'states', 'sessions', 'blobs', 'invites', 'field_devices'];
+const REQUIRED_TABLES = ['accounts', 'states', 'sessions', 'blobs', 'invites', 'members'];
 
 // Which object is under examination, so a failure records the key that failed
 // rather than leaving the last successful one in place — a stale key here
@@ -186,7 +186,7 @@ async function main() {
     }
 
     const counts = {};
-    for (const t of ['accounts', 'states', 'blobs', 'field_devices']) {
+    for (const t of ['accounts', 'states', 'blobs']) {
       counts[t] = db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
     }
     db.close();

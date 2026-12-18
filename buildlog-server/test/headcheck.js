@@ -45,8 +45,7 @@ async function account(base, tag) {
 const seatsOf = async (base, token) =>
   (await req(base, 'GET', '/api/billing', undefined, token)).body.seats;
 
-// Field crew are team members with their own sign-in (the separate crew app
-// and its shared code were retired in Dec 2026). Adding a field hand to the
+// Field crew are team members with their own sign-in. Adding a field hand to the
 // team is how an account grows, so that is what these tests mostly do.
 async function crewPhone(base, ownerToken, email, name) {
   return req(base, 'POST', '/api/members', { name, invite: false, group: 'consultant' }, ownerToken);

@@ -144,9 +144,6 @@ This is the whole job. Fifteen minutes, once a week.
   `sqlite3 data/buildlog.db "SELECT * FROM pending_cleanup WHERE kind='seat-sync'"`.
   A row that keeps growing `attempts` means Stripe is refusing the change —
   read `last_error`.
-- **Until 2027-03-31: retired crew phones.** `journalctl -u buildlogger | grep 'retired crew phone'`
-  shows queued photos still arriving from the old crew app. When they stop,
-  nothing is waiting; `CREW_DRAIN_UNTIL` then ends those sign-ins.
 
 Everything else is alert-driven. If nothing has buzzed, nothing needs you.
 

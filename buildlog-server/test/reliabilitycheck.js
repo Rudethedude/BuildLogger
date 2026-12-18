@@ -1,5 +1,5 @@
 // Photo safety, sync and storage (Codex review, Dec 2026: findings 11, 15,
-// 18; 16 was about the crew app, retired Dec 2026). Run against a server started with SWEEP_GRACE_DAYS=0 so the
+// 18; 16 was about a separate crew app, since removed). Run against a server started with SWEEP_GRACE_DAYS=0 so the
 // storage clean-up can be tested without waiting a week:
 //   SWEEP_GRACE_DAYS=0 DATA_DIR=… PORT=3131 node server.js
 //   BASE=http://localhost:3131 node test/reliabilitycheck.js
@@ -28,12 +28,10 @@ const img = 'data:image/jpeg;base64,' + Buffer.from('fakejpeg').toString('base64
                  email: mail('owner'), password: 'pw123456' })).body.token;
   ok('owner signs up', !!own);
 
-  section('the crew app is retired');
+  section('there is no separate crew app');
   ok('crew-code sign-in is gone', (await req('POST', '/api/field-login', { email: mail('owner'), code: 'X', name: 'Mike' })).status === 404);
-  // The upload route stays only as a send-only drain for phones already signed
-  // in to the old crew app (see crewdraincheck.js); nobody else gets in.
-  ok('the crew upload route takes nothing without an old crew sign-in', (await req('POST', '/api/field/photos', { photos: [] })).status === 401);
-  ok('...not even from the owner', (await req('POST', '/api/field/photos', { projectId: 'p', photos: [{ src: img }] }, own)).status === 403);
+  ok('and so are the crew routes', (await req('POST', '/api/field/photos', { projectId: 'p', photos: [{ src: img }] }, own)).status === 404
+     && (await req('GET', '/api/field/bootstrap', undefined, own)).status === 404);
   await req('PUT', '/api/state', { projects: [{ id: 'p1', name: 'Job', phases: [{ id: 'a', name: 'A', photos: [] }] }] }, own);
 
   section('15 · photos from an upload link are never turned away by the video allowance');
