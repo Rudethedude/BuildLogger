@@ -56,6 +56,7 @@ async function scenario(secret) {
 }
 (async () => {
   await mock.listen(4242);
-  try { await scenario(''); await scenario('whsec_test_secret_for_buildlogger'); }
-  finally { await new Promise(r => mock.server.close(r)); }
+  let done = 0;
+  try { await scenario(''); done++; await scenario('whsec_test_secret_for_buildlogger'); done++; }
+  finally { await new Promise(r => mock.server.close(r)); console.log(`${done}/2 passed`); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

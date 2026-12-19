@@ -45,7 +45,8 @@ const STRIPE_ENV = {
   STRIPE_PRICE_STORAGE: 'price_storage',
 };
 const R2_ENV = { R2_BUCKET: 'buildlogger-photos', R2_ACCESS_KEY_ID: 'test-access-key', R2_SECRET_ACCESS_KEY: 'test-secret-key' };
-const HELPERS = new Set(['audit_frag.js', 'r2mock.js', 'stripemock.js', 'shots.js', 'regression-baseline.js']);
+const HELPERS = new Set(['audit_frag.js', 'r2mock.js', 'stripemock.js', 'shots.js', 'regression-baseline.js',
+                         'billingharness.js', 'mailsink.js']);
 
 // kind:
 //   static     no server            api      one fresh plain server (BASE)

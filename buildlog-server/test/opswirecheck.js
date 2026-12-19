@@ -140,6 +140,6 @@ const exitOf = s => new Promise(r => {
     if (sink) await sink.close();
     if (!failed) for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
   }
-  console.log(`\n${passed} passed, ${failed} failed`);
+  console.log(`\n${passed}/${passed + failed} passed`);
   process.exit(failed ? 1 : 0);
 })();
