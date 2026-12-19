@@ -29,10 +29,12 @@ const { DatabaseSync } = require('node:sqlite');
 const MOCK_PORT = Number(process.env.OPS_MOCK_PORT || 4573);
 const MOCK = 'http://localhost:' + MOCK_PORT;
 const PORT = Number(process.env.OPS_PORT || 3821);
-// OPS_DATA, or a fresh private folder in the system temp dir (never a fixed
-// path two runs could share). Removed after a passing run.
+// Scratch files (peek/wrong DB copies) always go in a fresh private folder in
+// the system temp dir (never a fixed path two runs could share). DATA is
+// OPS_DATA, or a folder inside that scratch dir. Both removed after a pass.
 const OWN_DATA = !process.env.OPS_DATA;
-const DATA = process.env.OPS_DATA || fs.mkdtempSync(path.join(require('os').tmpdir(), 'blops-'));
+const SCRATCH = fs.mkdtempSync(path.join(require('os').tmpdir(), 'buildlog-opscheck-'));
+const DATA = process.env.OPS_DATA || path.join(SCRATCH, 'opsdata');
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
 
@@ -167,9 +169,8 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   const restored = zlib.gunzipSync(stored);
   ok('it gunzips to the recorded size', restored.length === state().lastBytes,
      { got: restored.length, want: state().lastBytes });
-  const peekDb = path.join(DATA, 'ops-peek.db');
-  fs.writeFileSync(peekDb, restored);
-  const peek = new DatabaseSync(peekDb, { readOnly: true });
+  fs.writeFileSync(path.join(SCRATCH, 'ops-peek.db'), restored);
+  const peek = new DatabaseSync(path.join(SCRATCH, 'ops-peek.db'), { readOnly: true });
   const acc = peek.prepare('SELECT email FROM accounts WHERE email=?').get(email);
   ok('and the account really is inside it', acc && acc.email === email, acc);
   peek.close();
@@ -216,7 +217,7 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   await r2.del(truncKey);
 
   section('restore check: a valid gzip that is not our database must FAIL');
-  const wrongDb = path.join(DATA, 'ops-wrong.db');
+  const wrongDb = path.join(SCRATCH, 'ops-wrong.db');
   fs.rmSync(wrongDb, { force: true });
   const w = new DatabaseSync(wrongDb); w.exec('CREATE TABLE something_else (x)'); w.close();
   const wrongKey = 'backups/buildlog-2030-01-02T0300Z.db.gz';
@@ -329,6 +330,7 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   console.log(`\n${pass}/${pass + fail} passed`);
   await stopOwned();
   if (OWN_DATA && !fail) fs.rmSync(DATA, { recursive: true, force: true });
+  if (!fail) fs.rmSync(SCRATCH, { recursive: true, force: true });
   else console.log('ops data kept for inspection: ' + DATA);
   process.exit(fail ? 1 : 0);
 })().catch(async e => {
