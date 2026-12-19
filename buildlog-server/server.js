@@ -2881,7 +2881,8 @@ const isLoopback = req => {
 };
 
 app.get('/api/health', async (req, res) => {
-  const checks = [checkDatabase(), await checkStorage(), checkDisk(), checkBackup(), checkRestore(), checkMail()];
+  const checks = [checkDatabase(), await checkStorage(), checkDisk(), checkBackup(), checkRestore(), checkMail(),
+                  ...(ops ? [ops.healthCheck()] : [])];
   const failed = checks.filter(c => c.level === 'fail');
   const warned = checks.filter(c => c.level === 'warn');
   const urgent = warned.filter(c => c.urgent);
@@ -3857,7 +3858,30 @@ app.use((err, req, res, next) => {
      .json({ error: status >= 500 ? 'Something went wrong on the server — try again' : 'Bad request' });
 });
 
+// Scheduled backup / restore drill / watchdog on this same runtime and disk
+// (tools/start-operations.js). Off unless NODE_ENV=production or
+// OPS_SCHEDULER=on. Email alerts go through deliverMail, which resolves only
+// once the SMTP server accepted the message, so an alert stays queued until
+// it is really delivered. ntfy is added by the hook when NTFY_TOPIC is set.
+let ops = null;
+function startOps() {
+  const alertTo = process.env.ALERT_EMAIL || '';
+  ops = require('./tools/start-operations').startOperations({
+    dataDir: DATA_DIR,
+    alert: alertTo
+      ? msg => deliverMail({ to: alertTo, subject: (msg.urgent ? '[URGENT] ' : '') + msg.subject, text: msg.text })
+      : undefined,
+  });
+  if (ops) {
+    process.once('SIGTERM', async () => {
+      try { await ops.stop(); } catch (e) { console.error('scheduler stop failed:', e.message); }
+      process.exit(0);
+    });
+  }
+}
+
 app.listen(PORT, () => {
+  startOps();
   console.log(`BuildLog server running → http://localhost:${PORT}`);
   console.log(`Admin dashboard        → http://localhost:${PORT}/admin`);
   console.log('Pricing                → ' +

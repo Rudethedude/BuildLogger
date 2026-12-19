@@ -178,20 +178,22 @@ way.
 - Leave `R2_ENDPOINT` unset in both environments. It exists only for the local
   test stand-in.
 
-### 6. Wiring (for whoever edits server.js)
+### 6. Wiring (done in server.js)
 
-```js
-// inside app.listen(PORT, () => { … })
-const ops = require('./tools/start-operations').startOperations({
-  alert: msg => sendOpsMail(msg),   // { subject, text, urgent }; resolve only once SMTP accepted it, else reject
-});
-// in /api/health: checks.push(...(ops ? [ops.healthCheck()] : []))
-// on SIGTERM:     if (ops) await ops.stop();
-```
+`server.js` calls `startOperations()` from `app.listen`, with an `alert` that
+sends through the server's own `deliverMail()` to `ALERT_EMAIL` (resolves only
+once the SMTP server accepted it, so an undelivered alert stays queued). The
+scheduler's check is part of `/api/health`, and on SIGTERM the server stops the
+scheduler (killing a running job's process group, releasing the job lock)
+before exiting. The scheduler is on when `NODE_ENV=production` or
+`OPS_SCHEDULER=on`; `OPS_SCHEDULER=off` turns it off. NTFY is added
+automatically when `NTFY_TOPIC` is set.
 
-`ALERT_EMAIL` and the mail transport belong to the server. NTFY is added
-automatically when `NTFY_TOPIC` is set. `test/opsschedulecheck.js` covers the
-scheduler, the hook, the maintenance server and the guarded restore.
+`test/opsschedulecheck.js` covers the scheduler, the hook, the maintenance
+server and the guarded restore. `test/opswirecheck.js` boots the real server
+and proves the wiring: scheduler off by default, a failing scheduled backup
+emailed to `ALERT_EMAIL` through a local SMTP sink, the warning in
+`/api/health`, a refused alert kept queued, and a clean SIGTERM.
 
 ---
 

@@ -41,7 +41,8 @@
     "test:sync": "node test/synccheck.js",
     "test:regression": "node test/regression-baseline.js",
     "test:baseline": "node test/regression-baseline.js",
-    "test:release": "node test/regression-baseline.js --release"
+    "test:release": "node test/regression-baseline.js --release",
+    "test:ops-wire": "node test/opswirecheck.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
