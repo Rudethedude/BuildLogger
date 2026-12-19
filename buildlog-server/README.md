@@ -183,11 +183,13 @@ charged. That's the mode to run in on a LAN or while self-hosting.
 
 3. **Point a webhook** at `https://your-server.com/api/stripe/webhook` and
    subscribe it to:
-   `checkout.session.completed`, `customer.subscription.created`,
-   `customer.subscription.updated`, `customer.subscription.deleted`,
-   `invoice.paid`, `invoice.payment_failed`, `payment_method.attached`,
-   `payment_method.detached`.
-   Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
+   `checkout.session.completed`, `checkout.session.expired`,
+   `customer.subscription.created`, `customer.subscription.updated`,
+   `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`,
+   `payment_method.attached`, `payment_method.detached`.
+   Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Billing stays off
+   (and checkout refuses) until it is set, because without it no payment
+   could ever reach the account.
 
    Locally: `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
 
@@ -204,6 +206,29 @@ rewrites those items with `proration_behavior: create_prorations`, so Stripe
 handles the mid-cycle maths. The account's quota is
 `plan allowance + blocks × 100 GB`, recomputed from whatever the subscription
 says every time a webhook lands.
+
+### Order, retries and duplicate checkouts
+
+Stripe delivers webhooks late, more than once and in any order, so no event's
+own copy of a subscription is trusted. Each handler reads the subscription back
+from Stripe and applies it only if it is the account's current subscription (or
+a live one replacing a subscription that has ended). A late `invoice.paid` for a
+cancelled subscription therefore changes nothing, and events for an old
+subscription never overwrite its replacement. Billing work for one account —
+webhooks, checkout, seat changes, cancel/resume, refresh — runs one step at a
+time. A handler that fails answers 500 and forgets the event id, so Stripe's
+retry is processed rather than dropped.
+
+Each account has at most one payable Checkout page, recorded in
+`checkout_attempts`. Pressing checkout again, in another tab or after a restart,
+returns the same page while the basket is unchanged; a changed basket closes
+the old page (`checkout.sessions.expire`) before opening a new one; a page paid
+before its webhook arrives is recognised from Stripe instead of being sold
+again. Customer and session creates carry idempotency keys, and the attempt is
+written before Stripe is called, so a request whose answer was lost is replayed
+and returns the same session. Pages expire after 23 hours. The coordination
+assumes one server process owns the SQLite database, which is how this server
+is deployed.
 
 ### Card data
 

@@ -30,9 +30,9 @@ const stripe = {
 };
 // Suites that need this harness to start the server for them.
 const SERVED = ['securitycheck', 'accesscheck', 'memberrulescheck', 'stripecheck', 'seatsynccheck',
-                'r2check', 'billcheck', 'reliabilitycheck', 'videocheck', 'seatcheck'];
+                'r2check', 'billcheck', 'reliabilitycheck', 'videocheck', 'seatcheck', 'headcheck'];
 // Suites that start (and restart) their own servers.
-const SELF = ['opscheck', 'seatconfigcheck', 'billingguardcheck', 'checkoutcheck', 'lifecyclecheck', 'mailcheck'];
+const SELF = ['sigv4check', 'migratecheck', 'opscheck', 'seatconfigcheck', 'billingguardcheck', 'checkoutcheck', 'lifecyclecheck', 'mailcheck'];
 
 async function stop(child) {
   if (child && child.exitCode === null && child.signalCode === null) {
@@ -51,8 +51,28 @@ async function run(suite) {
     R2_BUCKET: 'buildlogger-photos', R2_ENDPOINT: 'http://localhost:4569', ADMIN_PASSWORD: 'r2-local-test-password',
   });
   const fd = fs.openSync(env.SERVER_LOG, 'w');
-  let server;
+  let server, paid;
   try {
+    if (suite === 'migratecheck') {
+      // migratecheck boots its own servers but needs the R2 mock standalone.
+      Object.assign(env, { MOCK: 'http://localhost:4570', MIG_DATA: path.join(dir, 'migdata') });
+      paid = spawn(process.execPath, ['test/r2mock.js'], { cwd, stdio: ['ignore', fd, fd], env: { ...env, PORT: '4570' } });
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    if (suite === 'headcheck') {
+      // headcheck compares an ordinary server with one billed through the
+      // Stripe mock and no trial.
+      const paidDir = fs.mkdtempSync(path.join(temp, suite + '-paid-'));
+      Object.assign(env, { BASE_PAID: 'http://localhost:18117' });
+      paid = spawn(process.execPath, ['server.js'], { cwd, stdio: ['ignore', fd, fd],
+        env: { ...env, ...stripe, PORT: '18117', DATA_DIR: paidDir, TRIAL_DAYS: '0' } });
+      let up = false;
+      for (let attempt = 0; attempt < 80 && !up; attempt++) {
+        try { up = (await fetch(env.BASE_PAID + '/api/ping')).ok; } catch {}
+        if (!up) await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (!up) throw new Error('Paid server did not start; see ' + env.SERVER_LOG);
+    }
     if (!selfStarts) {
       server = spawn(process.execPath, ['server.js'], { cwd, env, stdio: ['ignore', fd, fd] });
       let ready = false;
@@ -75,6 +95,7 @@ async function run(suite) {
     return code === 0 && alive;
   } finally {
     await stop(server);
+    await stop(paid);
     fs.closeSync(fd);
   }
 }

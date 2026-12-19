@@ -210,6 +210,28 @@ db.exec(`
   );
 `);
 
+// One checkout attempt per account: the Stripe page an owner was sent to,
+// what was in the basket, and whether it is still payable. Kept in the
+// database rather than in memory so a restart, a second tab or a retry
+// finds the page already opened instead of opening another one that could
+// also be paid. params_json is the exact create request, so an attempt whose
+// answer never arrived (a crash, a dropped connection) can be replayed under
+// the same idempotency key and Stripe hands back the same session.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS checkout_attempts (
+    account_id  INTEGER PRIMARY KEY,
+    attempt_id  TEXT NOT NULL,
+    cart_key    TEXT NOT NULL,
+    params_json TEXT NOT NULL,
+    status      TEXT NOT NULL,      -- creating | open | complete | expired
+    session_id  TEXT,
+    session_url TEXT,
+    expires_at  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+  );
+`);
+
 const now = () => new Date().toISOString();
 
 // Read from package.json so there is exactly one place to bump it. Health
@@ -365,6 +387,9 @@ if (STRIPE_SECRET) {
       opts.port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
       opts.protocol = u.protocol === 'https:' ? 'https' : 'http';
     }
+    // Every create below carries its own idempotency key, so a retried
+    // request can never make a second customer or checkout page.
+    opts.maxNetworkRetries = 2;
     stripe = require('stripe')(STRIPE_SECRET, opts);
   } catch (e) { console.error('Stripe SDK failed to load — billing disabled:', e.message); }
 }
@@ -1693,70 +1718,154 @@ async function syncCard(accountId, customerId) {
   }
 }
 
+// ── Which subscription is the account's ────────────────────────────────────
+// Stripe does not promise to deliver events in order, and retries a failed
+// one hours later. So no event's own copy of a subscription is trusted:
+// every handler reads the subscription as Stripe holds it now, and only
+// then decides whether it is the one this account is paying on. A late
+// invoice.paid for a subscription that has since been cancelled therefore
+// reads "canceled" and changes nothing; a late event for an old
+// subscription that a newer one replaced is ignored outright.
+const isLiveStatus = status => subIsLive({ sub_status: status });
+const isMissing = e => !!e && (e.statusCode === 404 || e.code === 'resource_missing');
+
+async function retrieveSubscription(id) {
+  try { return await stripe.subscriptions.retrieve(String(id)); }
+  catch (e) { if (isMissing(e)) return null; throw e; }
+}
+
+// The subscription an invoice belongs to. Older API versions put it on the
+// invoice itself; newer ones under parent.subscription_details.
+function invoiceSubscriptionId(inv) {
+  const pick = v => (v && typeof v === 'object' ? v.id : v) || null;
+  return pick(inv.subscription)
+      || pick(inv.parent && inv.parent.subscription_details && inv.parent.subscription_details.subscription)
+      || null;
+}
+
+// Records sub on the account if it is the account's subscription, or is a
+// live one taking over from a subscription that has ended. Returns whether
+// it was applied. Must run inside withAccountLock(accountId).
+async function adoptSubscription(accountId, sub) {
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(accountId);
+  if (!a || !sub || !sub.id) return false;
+  const custOf = v => (v && typeof v === 'object' ? v.id : v) || '';
+  if (a.stripe_customer_id && sub.customer && custOf(sub.customer) !== a.stripe_customer_id) {
+    console.warn(`Subscription ${sub.id} belongs to another customer than account ${a.id}'s — ignored`);
+    return false;
+  }
+  if (a.stripe_sub_id && a.stripe_sub_id !== sub.id) {
+    // Another subscription than the one on record. One that is ending or has
+    // ended is history; it never overwrites the current one.
+    if (!isLiveStatus(sub.status)) return false;
+    if (subIsLive(a)) {
+      // Both look live. Ask Stripe about the one on record before letting a
+      // newcomer replace it — our copy of its status may be behind.
+      const current = await retrieveSubscription(a.stripe_sub_id);
+      if (current && isLiveStatus(current.status)) {
+        console.warn(`Account ${a.id} has a second live subscription ${sub.id} beside ${a.stripe_sub_id} — not recorded; check Stripe`);
+        return false;
+      }
+    }
+  }
+  applySubscription(a.id, sub);
+  return true;
+}
+
+// The account an event is about, worked out before any lock is taken.
+function accountForEvent(event) {
+  const o = event.data.object || {};
+  const metaId = parseInt((o.metadata && o.metadata.accountId) || 0, 10) || 0;
+  if (event.type.startsWith('checkout.session.')) return metaId;
+  const byCustomer = o.customer ? acctByCustomer(typeof o.customer === 'object' ? o.customer.id : o.customer) : null;
+  if (byCustomer) return byCustomer.id;
+  if (event.type.startsWith('customer.subscription.')) return metaId;
+  return 0;
+}
+
+// The customer on an event becomes the account's only if it has none yet; a
+// later event can never move an account onto somebody else's customer.
+function rememberCustomer(accountId, customer) {
+  const id = customer && typeof customer === 'object' ? customer.id : customer;
+  if (!id) return;
+  db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=? AND (stripe_customer_id IS NULL OR stripe_customer_id='')`)
+    .run(String(id), accountId);
+}
+
+function setAttemptStatus(accountId, sessionId, status) {
+  db.prepare(`UPDATE checkout_attempts SET status=?, updated_at=? WHERE account_id=? AND session_id=?`)
+    .run(status, now(), accountId, String(sessionId || ''));
+}
+
 async function handleStripeEvent(event) {
+  const accountId = accountForEvent(event);
+  if (!accountId || !db.prepare(`SELECT id FROM accounts WHERE id=?`).get(accountId)) return;
+  // One account's billing changes one at a time — webhooks, checkout, seat
+  // sync, cancel and resume — so a read of Stripe and the write it leads to
+  // can never be interleaved with another's.
+  return withAccountLock(accountId, () => applyStripeEvent(event, accountId));
+}
+
+async function applyStripeEvent(event, accountId) {
   const o = event.data.object;
   switch (event.type) {
 
     case 'checkout.session.completed': {
       // metadata.accountId is set when the session is created, and is the only
       // thing that ties an anonymous Checkout back to an account.
-      const accountId = parseInt((o.metadata && o.metadata.accountId) || 0, 10);
-      if (!accountId) break;
-      if (o.customer) {
-        db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(o.customer, accountId);
+      rememberCustomer(accountId, o.customer);
+      setAttemptStatus(accountId, o.id, 'complete');
+      if (o.subscription) {
+        const sub = await retrieveSubscription(typeof o.subscription === 'object' ? o.subscription.id : o.subscription);
+        if (sub) await adoptSubscription(accountId, sub);
       }
-      if (o.subscription && stripe) {
-        const sub = await stripe.subscriptions.retrieve(String(o.subscription));
-        applySubscription(accountId, sub);
-      }
-      await syncCard(accountId, o.customer);
+      await syncCard(accountId, typeof o.customer === 'object' ? o.customer.id : o.customer);
+      break;
+    }
+
+    case 'checkout.session.expired': {
+      setAttemptStatus(accountId, o.id, 'expired');
       break;
     }
 
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
-      let a = acctByCustomer(o.customer);
-      if (!a) {
-        const id = parseInt((o.metadata && o.metadata.accountId) || 0, 10);
-        if (id) {
-          db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(o.customer, id);
-          a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
-        }
-      }
-      if (!a) break;
-      applySubscription(a.id, o);
+      rememberCustomer(accountId, o.customer);
+      const sub = await retrieveSubscription(o.id);
+      if (!sub) { console.warn(`Subscription ${o.id} from ${event.type} no longer exists at Stripe — ignored`); break; }
+      await adoptSubscription(accountId, sub);
       break;
     }
 
-    case 'invoice.paid': {
-      const a = acctByCustomer(o.customer);
-      if (!a) break;
-      db.prepare(`UPDATE accounts SET sub_status='active', quota_notified=0 WHERE id=?`).run(a.id);
-      // The bill has gone out at the current headcount, so that headcount is
-      // the new baseline: "2 people joined since your last invoice" has to go
-      // quiet once that invoice has actually been raised.
-      settleSeatCount(a.id);
-      await syncCard(a.id, o.customer);
-      break;
-    }
-
+    case 'invoice.paid':
     case 'invoice.payment_failed': {
-      const a = acctByCustomer(o.customer);
-      if (!a) break;
-      db.prepare(`UPDATE accounts SET sub_status='past_due' WHERE id=?`).run(a.id);
-      console.warn(`Payment failed for account ${a.id} (${a.email})`);
+      // Only an invoice for the account's own current subscription says
+      // anything about whether the account is paying, and what it says is
+      // whatever Stripe now reports for that subscription.
+      const subId = invoiceSubscriptionId(o);
+      if (!subId) break;                       // a one-off invoice
+      const sub = await retrieveSubscription(subId);
+      if (!sub || !(await adoptSubscription(accountId, sub))) break;
+      if (event.type === 'invoice.paid') {
+        db.prepare(`UPDATE accounts SET quota_notified=0 WHERE id=?`).run(accountId);
+        // The bill has gone out at the current headcount, so that headcount is
+        // the new baseline: "2 people joined since your last invoice" has to go
+        // quiet once that invoice has actually been raised.
+        if (isLiveStatus(sub.status)) settleSeatCount(accountId);
+        await syncCard(accountId, typeof o.customer === 'object' ? o.customer.id : o.customer);
+      } else {
+        console.warn(`Payment failed for account ${accountId}; subscription ${sub.id} is ${sub.status}`);
+      }
       break;
     }
 
     case 'payment_method.attached':
     case 'payment_method.detached': {
-      const a = acctByCustomer(o.customer);
-      if (!a) break;
       if (event.type === 'payment_method.detached') {
-        db.prepare(`UPDATE accounts SET card_json=NULL WHERE id=?`).run(a.id);
+        db.prepare(`UPDATE accounts SET card_json=NULL WHERE id=?`).run(accountId);
       } else {
-        await syncCard(a.id, o.customer);
+        await syncCard(accountId, o.customer);
       }
       break;
     }
@@ -1766,16 +1875,19 @@ async function handleStripeEvent(event) {
   }
 }
 
-// A customer record per account, created lazily on first checkout.
+// A customer record per account, created lazily on first checkout. Runs
+// inside withAccountLock, and the create carries an idempotency key made of
+// the account and what is sent, so two tabs, a retry or a restart within
+// Stripe's 24-hour key window all get the same customer back.
 async function ensureCustomer(account) {
-  if (account.stripe_customer_id) return account.stripe_customer_id;
-  const c = await stripe.customers.create({
-    email: account.email,
-    name: account.company || account.name,
-    metadata: { accountId: String(account.id) },
-  });
-  db.prepare(`UPDATE accounts SET stripe_customer_id=? WHERE id=?`).run(c.id, account.id);
-  return c.id;
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(account.id);
+  if (a.stripe_customer_id) return a.stripe_customer_id;
+  const params = { email: a.email, name: a.company || a.name, metadata: { accountId: String(a.id) } };
+  const key = `buildlog-customer-${a.id}-` +
+              crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex').slice(0, 16);
+  const c = await stripe.customers.create(params, { idempotencyKey: key });
+  rememberCustomer(a.id, c.id);
+  return db.prepare(`SELECT stripe_customer_id FROM accounts WHERE id=?`).get(a.id).stripe_customer_id;
 }
 
 // Rewrites a live subscription to the three lines there are: the tier's
@@ -1827,7 +1939,19 @@ async function setSubscriptionItems(subId, people, blocks, current) {
 //     'seat-sync' (one row per account) and retried until it goes through.
 // Storage blocks are read back off the subscription and left exactly as they are.
 const SEAT_SYNC_RETRY_MS = Math.max(1000, parseInt(process.env.SEAT_SYNC_RETRY_MS, 10) || 5 * 60 * 1000);
-const _seatSyncQueue = new Map();
+// Queue of work per account. Everything that reads a Stripe subscription and
+// writes what it found back goes through here, so for one account those
+// steps never overlap. (One server process owns the SQLite file, so an
+// in-process queue is enough; checkout attempts are durable on top of it.)
+const _accountLocks = new Map();
+function withAccountLock(accountId, fn) {
+  const key = Number(accountId);
+  const prev = _accountLocks.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  _accountLocks.set(key, run);
+  run.finally(() => { if (_accountLocks.get(key) === run) _accountLocks.delete(key); }).catch(() => {});
+  return run;
+}
 
 function subscriptionMatches(sub, people) {
   const p = priceFor(people || 1);
@@ -1891,10 +2015,8 @@ async function reconcileSeats(accountId) {
 // Queue a reconcile for this account behind any already running. Callers do
 // not wait for Stripe; the team window answers at once.
 function syncSeats(accountId) {
-  const prev = _seatSyncQueue.get(accountId) || Promise.resolve();
-  const run = prev.catch(() => {}).then(() => reconcileSeats(accountId));
-  _seatSyncQueue.set(accountId, run);
-  run.finally(() => { if (_seatSyncQueue.get(accountId) === run) _seatSyncQueue.delete(accountId); }).catch(() => {});
+  const run = withAccountLock(accountId, () => reconcileSeats(accountId));
+  run.catch(() => {});
   return run;
 }
 
@@ -1997,64 +2119,182 @@ app.post('/api/billing/seats', auth, fullOnly, ownerOnly, (req, res) => {
   });
 });
 
-app.post('/api/billing/checkout', auth, fullOnly, ownerOnly, async (req, res) => {
-  if (!stripeReady()) {
-    return res.status(503).json({ error: 'Billing is not configured on this server',
-                                  missing: stripeConfigProblems() });
-  }
+// A checkout page lives 23 hours: inside Stripe's 24-hour limit and inside
+// the 24 hours an idempotency key is remembered, so replaying an attempt's
+// create always either returns its session or finds it long expired.
+const CHECKOUT_LIFETIME_S = 23 * 3600;
+// A page this close to expiring is not handed out again.
+const CHECKOUT_REUSE_MARGIN_MS = 10 * 60 * 1000;
+
+const getAttempt = accountId => db.prepare(`SELECT * FROM checkout_attempts WHERE account_id=?`).get(accountId);
+
+// Closes the account's open checkout page, if it has one, so it can no
+// longer be paid. Answers 'complete' if it turns out it already was paid.
+async function closeOpenAttempt(accountId) {
+  const att = getAttempt(accountId);
+  if (!att || att.status !== 'open' || !att.session_id) return 'none';
+  let s = null;
+  try { s = await stripe.checkout.sessions.retrieve(att.session_id); }
+  catch (e) { if (!isMissing(e)) throw e; }
+  if (s && s.status === 'open') s = await stripe.checkout.sessions.expire(att.session_id);
+  const status = s && s.status === 'complete' ? 'complete' : 'expired';
+  setAttemptStatus(accountId, att.session_id, status);
+  return status;
+}
+
+// A paid page still stands in the way of another only while what it bought
+// is pending or live. Once its subscription has ended, buying again is fine.
+async function paidPageStillCounts(session) {
+  if (!session || session.status !== 'complete') return false;
+  const subId = session.subscription && typeof session.subscription === 'object' ? session.subscription.id : session.subscription;
+  if (!subId) return true;                       // paid, subscription not visible yet
+  const sub = await retrieveSubscription(subId);
+  return !sub || isLiveStatus(sub.status);
+}
+
+const alreadyPaid = () => ({ status: 409, body: {
+  error: 'That checkout has already been paid — your subscription will show here in a moment',
+  completed: true } });
+
+async function startCheckout(accountId, blocksIn) {
   // There is no tier to pick: the headcount decides it. The body may still
   // carry a plan from an older bundle; it is ignored.
-  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
+  const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(accountId);
   const people = seatsUsed(a.id);
   const p = priceFor(people);
   const plan = p.tier.id;
   const seats = p.billedSeats;
   const ids = priceIdsFor(plan);
-  const blocks = req.body.blocks === undefined
+  const blocks = blocksIn === undefined
     ? (a.storage_blocks || 0)
-    : Math.max(0, Math.min(500, parseInt(req.body.blocks, 10) || 0));
+    : Math.max(0, Math.min(500, parseInt(blocksIn, 10) || 0));
 
   // Same guard as the free endpoints: never let a purchase leave the account
   // holding more video than its headcount allows.
   const newLimit = (PLAN_VIDEO[plan] || PLAN_VIDEO.crew) + blocks * STORAGE_BLOCK;
-  const used = accountUsage(req.account.id);
+  const used = accountUsage(a.id);
   if (used > newLimit) {
-    return res.status(409).json({ error: 'Free up video storage before starting the subscription',
-                                  used, newLimit });
+    return { status: 409, body: { error: 'Free up video storage before starting the subscription', used, newLimit } };
   }
 
-  try {
-    const customer = await ensureCustomer(a);
+  const customer = await ensureCustomer(a);
+  let fresh = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(a.id);
 
-    if (a.stripe_sub_id && subIsLive(a)) {
-      const sub = await setSubscriptionItems(a.stripe_sub_id, people, blocks);
-      applySubscription(a.id, sub);
-      return res.json({ ok: true, updated: true, plan, people, seats, blocks,
-                        total: p.total });
+  // A checkout finished in another tab (or just before a restart) has made a
+  // subscription the webhook may not have reported yet. Look before opening
+  // a second page that could be paid as well.
+  if (!(fresh.stripe_sub_id && subIsLive(fresh))) {
+    const subs = await stripe.subscriptions.list({ customer, status: 'all', limit: 10 });
+    const live = subs.data.find(s => isLiveStatus(s.status));
+    if (live && await adoptSubscription(a.id, live)) {
+      fresh = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(a.id);
     }
+  }
 
-    // Three lines, reading the way the pricing page does: the tier's service
-    // fee, everyone past the first at that tier's rate, and storage.
-    const line_items = [{ price: ids.fee, quantity: 1 }];
-    if (seats > 0) line_items.push({ price: ids.seat, quantity: seats });
-    if (blocks > 0) line_items.push({ price: PRICE_STORAGE, quantity: blocks });
+  if (fresh.stripe_sub_id && subIsLive(fresh)) {
+    if (fresh.sub_status === 'incomplete') {
+      return { status: 409, body: { error: 'The first payment is still being confirmed — try again in a minute', pending: true } };
+    }
+    // Paying already: nothing left to check out, so no page may stay payable.
+    await closeOpenAttempt(a.id);
+    const sub = await setSubscriptionItems(fresh.stripe_sub_id, people, blocks);
+    applySubscription(a.id, sub);
+    return { body: { ok: true, updated: true, plan, people, seats, blocks, total: p.total } };
+  }
 
-    const session = await stripe.checkout.sessions.create({
-      mode: 'subscription',
-      customer,
-      line_items,
-      allow_promotion_codes: true,
-      client_reference_id: String(a.id),
-      metadata: { accountId: String(a.id), plan, people: String(people),
-                  blocks: String(blocks), total: String(p.total) },
-      subscription_data: { metadata: { accountId: String(a.id) } },
-      success_url: `${PUBLIC_URL}/?billing=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${PUBLIC_URL}/?billing=cancelled`,
-    });
-    res.json({ ok: true, url: session.url, id: session.id });
+  // Three lines, reading the way the pricing page does: the tier's service
+  // fee, everyone past the first at that tier's rate, and storage.
+  const line_items = [{ price: ids.fee, quantity: 1 }];
+  if (seats > 0) line_items.push({ price: ids.seat, quantity: seats });
+  if (blocks > 0) line_items.push({ price: PRICE_STORAGE, quantity: blocks });
+  const cartKey = JSON.stringify({ customer, line_items });
+  const nowMs = Date.now();
+
+  let att = getAttempt(a.id);
+  // An attempt whose create never answered: replay it under its own key. If
+  // Stripe did make the session it comes back (and is reused or closed
+  // below); if not, this simply makes it now. Past the key's lifetime the
+  // session, if any, has expired by itself.
+  if (att && att.status === 'creating') {
+    if (Date.parse(att.created_at) < nowMs - CHECKOUT_LIFETIME_S * 1000) {
+      att = null;
+    } else {
+      const session = await stripe.checkout.sessions.create(JSON.parse(att.params_json),
+                                                           { idempotencyKey: 'buildlog-checkout-' + att.attempt_id });
+      db.prepare(`UPDATE checkout_attempts SET status=?, session_id=?, session_url=?, updated_at=? WHERE account_id=? AND attempt_id=?`)
+        .run(session.status === 'complete' ? 'complete' : session.status === 'expired' ? 'expired' : 'open',
+             session.id, session.url || null, now(), a.id, att.attempt_id);
+      att = getAttempt(a.id);
+    }
+  }
+  if (att && att.status === 'open') {
+    let s = null;
+    try { s = await stripe.checkout.sessions.retrieve(att.session_id); }
+    catch (e) { if (!isMissing(e)) throw e; }
+    if (s && s.status === 'complete') {
+      setAttemptStatus(a.id, att.session_id, 'complete');
+      if (await paidPageStillCounts(s)) return alreadyPaid();
+    }
+    const lasts = Date.parse(att.expires_at) - nowMs > CHECKOUT_REUSE_MARGIN_MS;
+    if (s && s.status === 'open' && att.cart_key === cartKey && lasts) {
+      return { body: { ok: true, url: s.url || att.session_url, id: s.id, reused: true } };
+    }
+    // The basket changed, or the page is about to lapse: close it before
+    // opening another, so there is never more than one payable page.
+    if (s && s.status === 'open') {
+      s = await stripe.checkout.sessions.expire(att.session_id);
+      if (s.status === 'complete') { setAttemptStatus(a.id, att.session_id, 'complete'); return alreadyPaid(); }
+    }
+    if (!s || s.status !== 'complete') setAttemptStatus(a.id, att.session_id, 'expired');
+  } else if (att && att.status === 'complete' && att.session_id) {
+    // Paid, and the subscription it made is not on the account: wait for it
+    // rather than sell the same thing twice — unless it has already ended.
+    let s = null;
+    try { s = await stripe.checkout.sessions.retrieve(att.session_id); }
+    catch (e) { if (!isMissing(e)) throw e; }
+    if (await paidPageStillCounts(s)) return alreadyPaid();
+  }
+
+  const attemptId = crypto.randomBytes(16).toString('hex');
+  const params = {
+    mode: 'subscription',
+    customer,
+    line_items,
+    allow_promotion_codes: true,
+    client_reference_id: String(a.id),
+    metadata: { accountId: String(a.id), plan, people: String(people),
+                blocks: String(blocks), total: String(p.total), attempt: attemptId },
+    subscription_data: { metadata: { accountId: String(a.id) } },
+    expires_at: Math.floor(nowMs / 1000) + CHECKOUT_LIFETIME_S,
+    success_url: `${PUBLIC_URL}/?billing=success&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${PUBLIC_URL}/?billing=cancelled`,
+  };
+  // Written before Stripe is asked, so a crash mid-request leaves a record
+  // of exactly what to replay.
+  db.prepare(`INSERT INTO checkout_attempts (account_id, attempt_id, cart_key, params_json, status, expires_at, created_at, updated_at)
+              VALUES (?,?,?,?, 'creating', ?, ?, ?)
+              ON CONFLICT(account_id) DO UPDATE SET attempt_id=excluded.attempt_id, cart_key=excluded.cart_key,
+                params_json=excluded.params_json, status='creating', session_id=NULL, session_url=NULL,
+                expires_at=excluded.expires_at, created_at=excluded.created_at, updated_at=excluded.updated_at`)
+    .run(a.id, attemptId, cartKey, JSON.stringify(params),
+         new Date(params.expires_at * 1000).toISOString(), now(), now());
+  const session = await stripe.checkout.sessions.create(params, { idempotencyKey: 'buildlog-checkout-' + attemptId });
+  db.prepare(`UPDATE checkout_attempts SET status='open', session_id=?, session_url=?, updated_at=? WHERE account_id=? AND attempt_id=?`)
+    .run(session.id, session.url || null, now(), a.id, attemptId);
+  return { body: { ok: true, url: session.url, id: session.id } };
+}
+
+app.post('/api/billing/checkout', auth, fullOnly, ownerOnly, async (req, res) => {
+  if (!stripeReady()) {
+    return res.status(503).json({ error: 'Billing is not configured on this server',
+                                  missing: stripeConfigProblems() });
+  }
+  try {
+    const out = await withAccountLock(req.account.id, () => startCheckout(req.account.id, (req.body || {}).blocks));
+    res.status(out.status || 200).json(out.body);
   } catch (e) {
     console.error('Checkout failed:', e.message);
-    res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
+    res.status(502).json({ error: 'Stripe rejected the request: ' + e.message, retryable: true });
   }
 });
 
@@ -2116,11 +2356,13 @@ app.post('/api/billing/cancel', auth, fullOnly, ownerOnly, async (req, res) => {
                                     subscription: subStateOf(a.id) });
     }
     try {
-      const sub = await stripe.subscriptions.update(a.stripe_sub_id, {
-        cancel_at_period_end: true,
-        ...(reason ? { cancellation_details: { comment: reason } } : {}),
+      await withAccountLock(a.id, async () => {
+        const sub = await stripe.subscriptions.update(a.stripe_sub_id, {
+          cancel_at_period_end: true,
+          ...(reason ? { cancellation_details: { comment: reason } } : {}),
+        });
+        applySubscription(a.id, sub);
       });
-      applySubscription(a.id, sub);
     } catch (e) {
       console.error('Cancel failed:', e.message);
       return res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
@@ -2161,8 +2403,10 @@ app.post('/api/billing/resume', auth, fullOnly, ownerOnly, async (req, res) => {
   }
   if (stripeReady() && a.stripe_sub_id) {
     try {
-      const sub = await stripe.subscriptions.update(a.stripe_sub_id, { cancel_at_period_end: false });
-      applySubscription(a.id, sub);
+      await withAccountLock(a.id, async () => {
+        const sub = await stripe.subscriptions.update(a.stripe_sub_id, { cancel_at_period_end: false });
+        applySubscription(a.id, sub);
+      });
     } catch (e) {
       console.error('Resume failed:', e.message);
       return res.status(502).json({ error: 'Stripe rejected the request: ' + e.message });
@@ -2181,11 +2425,16 @@ app.post('/api/billing/refresh', auth, fullOnly, ownerOnly, async (req, res) => 
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
   if (!a.stripe_customer_id) return res.json({ ok: true, subscription: null });
   try {
-    const subs = await stripe.subscriptions.list({ customer: a.stripe_customer_id, status: 'all', limit: 5 });
-    const sub = subs.data.find(s => ['active', 'trialing', 'past_due', 'incomplete'].includes(s.status))
-             || subs.data[0];
-    if (sub) applySubscription(a.id, sub);
-    await syncCard(a.id, a.stripe_customer_id);
+    await withAccountLock(a.id, async () => {
+      const subs = await stripe.subscriptions.list({ customer: a.stripe_customer_id, status: 'all', limit: 10 });
+      // The one on record while it is live; otherwise a live one replacing
+      // it; otherwise whatever the one on record now says.
+      const current = subs.data.find(s => s.id === a.stripe_sub_id);
+      const sub = (current && isLiveStatus(current.status) ? current : null)
+               || subs.data.find(s => isLiveStatus(s.status)) || current || subs.data[0];
+      if (sub) await adoptSubscription(a.id, sub);
+      await syncCard(a.id, a.stripe_customer_id);
+    });
     const fresh = db.prepare(`SELECT plan, storage_blocks, sub_status, sub_period_end, card_json FROM accounts WHERE id=?`).get(a.id);
     res.json({ ok: true, plan: fresh.plan, blocks: fresh.storage_blocks,
                status: fresh.sub_status, periodEnd: fresh.sub_period_end,
@@ -2324,8 +2573,10 @@ app.post('/api/storage-blocks', auth, fullOnly, ownerOnly, async (req, res) => {
   // to agree before the quota moves. Without one, this is still a local switch.
   if (stripeReady() && a.stripe_sub_id && subIsLive(a)) {
     try {
-      const sub = await setSubscriptionItems(a.stripe_sub_id, seatsUsed(a.id), want);
-      applySubscription(a.id, sub);
+      await withAccountLock(a.id, async () => {
+        const sub = await setSubscriptionItems(a.stripe_sub_id, seatsUsed(a.id), want);
+        applySubscription(a.id, sub);
+      });
       return res.json({ ok: true, blocks: want, billed: true, ...quotaState(req.account.id) });
     } catch (e) {
       console.error('Storage block change failed:', e.message);
@@ -3395,7 +3646,7 @@ app.get('/api/admin/accounts/:id/export', auth, fullOnly, adminOnly, (req, res) 
 // subscription is cancelled outright, not at period end: nobody is left to use
 // what they would be paying for.
 const ACCOUNT_TABLES = ['sessions', 'snapshots', 'states', 'blobs', 'shares',
-  'invite_uploads', 'invites', 'members'];
+  'invite_uploads', 'invites', 'members', 'checkout_attempts'];
 async function purgeAccount(id) {
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(id);
   if (!a) return false;
@@ -3407,6 +3658,11 @@ async function purgeAccount(id) {
       // The account is still deleted, as asked; the cancellation is owed and retried.
       queueCleanup('stripe-cancel', a.stripe_sub_id, `account ${id} <${a.email}>`, done);
     }
+  }
+  // A checkout page still open for a deleted account must not be payable.
+  if (stripe) {
+    try { await withAccountLock(id, () => closeOpenAttempt(id)); }
+    catch (e) { console.error('Could not close checkout page for deleted account', id, '-', e.message); }
   }
   if (!(await blobStore.delAccount(id))) queueCleanup('blobs', String(id), `account ${id} <${a.email}>`, 'files left after delete');
   db.exec('BEGIN');

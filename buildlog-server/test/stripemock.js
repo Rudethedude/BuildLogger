@@ -10,6 +10,16 @@ const state = {
   subs: {},          // id -> subscription
   sessions: {},
   calls: [],         // every request, for assertions
+  // Idempotency-Key -> { code, body } for POSTs, replayed the way Stripe does
+  // for 24 hours: the same key always gets the first answer back.
+  idem: {},
+  // Test knobs. failCheckoutCreates: the next N checkout creates are made but
+  // answered with a 500 (the response "lost" after Stripe acted).
+  // failSubReads: the next N GET /v1/subscriptions/:id answer 503.
+  // delayMs: { '/v1/customers': 150 } or { path: [400, 0] } delays answers.
+  failCheckoutCreates: 0,
+  failSubReads: 0,
+  delayMs: {},
   // Seeded from the clock rather than from 1. A server database outlives a
   // run of these suites, so ids that restarted every run would hand the next
   // run a customer id some earlier run's account already owns — and the
@@ -69,12 +79,31 @@ const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://mock');
     const p = url.pathname;
     const body = raw ? parseForm(raw) : {};
-    state.calls.push({ method: req.method, path: p, body });
-    const send = (code, obj) => {
+    const idemKey = req.method === 'POST' ? (req.headers['idempotency-key'] || '') : '';
+    state.calls.push({ method: req.method, path: p, body, idempotencyKey: idemKey });
+    const write = (code, obj) => {
       const s = JSON.stringify(obj);
       res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s) });
       res.end(s);
     };
+    // A number delays every answer on the path; an array is used up one
+    // request at a time, so a test can make an earlier request answer last.
+    const dq = state.delayMs[p];
+    const delay = Array.isArray(dq) ? (dq.length ? dq.shift() : 0) : (dq || 0);
+    let send = (code, obj) => {
+      if (idemKey && code < 500) state.idem[idemKey] = { code, body: JSON.parse(JSON.stringify(obj)) };
+      if (delay) setTimeout(() => write(code, obj), delay); else write(code, obj);
+    };
+    if (idemKey && state.idem[idemKey]) {
+      const hit = state.idem[idemKey];
+      // A lost answer stays lost while the outage lasts.
+      if (p === '/v1/checkout/sessions' && state.failCheckoutCreates > 0) {
+        state.failCheckoutCreates--;
+        return write(500, { error: { type: 'api_error', message: 'Stripe is down (mock)' } });
+      }
+      state.calls[state.calls.length - 1].replayed = true;
+      return write(hit.code, hit.body);
+    }
     const err = (code, msg) => send(code, { error: { type: 'invalid_request_error', message: msg } });
 
     try {
@@ -117,6 +146,10 @@ const server = http.createServer((req, res) => {
         return send(200, { object: 'list', data: Object.values(state.subs).filter(s => s.customer === cust) });
       }
       m = p.match(/^\/v1\/subscriptions\/([^/]+)$/);
+      if (m && req.method === 'GET' && state.failSubReads > 0) {
+        state.failSubReads--;
+        return send(503, { error: { type: 'api_error', message: 'Stripe is down (mock)' } });
+      }
       if (m && req.method === 'GET') {
         const s = state.subs[m[1]];
         if (!s) return err(404, 'No such subscription');
@@ -161,13 +194,35 @@ const server = http.createServer((req, res) => {
       if (req.method === 'POST' && p === '/v1/checkout/sessions') {
         const id = nid('cs');
         const sess = { id, object: 'checkout.session', url: `https://checkout.stripe.test/c/${id}`,
-                       customer: body.customer, mode: body.mode,
+                       customer: body.customer, mode: body.mode, status: 'open',
+                       expires_at: body.expires_at ? Number(body.expires_at) : null,
                        metadata: body.metadata || {},
                        client_reference_id: body.client_reference_id,
                        line_items: body.line_items || [],
                        success_url: body.success_url, cancel_url: body.cancel_url,
                        subscription: null };
         state.sessions[id] = sess;
+        if (state.failCheckoutCreates > 0) {
+          // Stripe made it; the caller never hears. Remember the real answer
+          // for the key, as Stripe would.
+          state.failCheckoutCreates--;
+          if (idemKey) state.idem[idemKey] = { code: 200, body: JSON.parse(JSON.stringify(sess)) };
+          return write(500, { error: { type: 'api_error', message: 'Stripe is down (mock)' } });
+        }
+        return send(200, sess);
+      }
+      m = p.match(/^\/v1\/checkout\/sessions\/([^/]+)$/);
+      if (m && req.method === 'GET') {
+        const sess = state.sessions[m[1]];
+        if (!sess) return err(404, 'No such checkout session');
+        return send(200, sess);
+      }
+      m = p.match(/^\/v1\/checkout\/sessions\/([^/]+)\/expire$/);
+      if (m && req.method === 'POST') {
+        const sess = state.sessions[m[1]];
+        if (!sess) return err(404, 'No such checkout session');
+        if (sess.status !== 'open') return err(400, 'Only Checkout Sessions with a status in [\"open\"] can be expired.');
+        sess.status = 'expired';
         return send(200, sess);
       }
 
@@ -199,6 +254,17 @@ module.exports = {
     if (state.customers[customerId]) state.customers[customerId].invoice_settings.default_payment_method = pm.id;
     return pm;
   },
+  // What Stripe does when someone pays on the hosted page: the session is
+  // complete and a live subscription exists for the customer. No webhook.
+  completeSession(sessionId, opts = {}) {
+    const sess = state.sessions[sessionId];
+    const items = (sess.line_items || []).map(li => ({ price: li.price, quantity: parseInt(li.quantity, 10) || 1 }));
+    const sub = makeSub(sess.customer, items, { metadata: { accountId: (sess.metadata || {}).accountId }, status: opts.status });
+    state.subs[sub.id] = sub;
+    sess.status = 'complete'; sess.subscription = sub.id;
+    return sub;
+  },
+  sessionsFor(customerId) { return Object.values(state.sessions).filter(x => x.customer === customerId); },
   listen(port) { return new Promise(r => server.listen(port, r)); },
 };
 
