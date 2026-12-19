@@ -253,6 +253,26 @@ const APP_VERSION = (() => {
 
 // ── App setup ────────────────────────────────────────────────────────────────
 const app = express();
+// Express 4 does not catch a rejected promise from an async handler: the
+// rejection escapes, and Node ends the process for every customer. Each
+// handler registered on the app is wrapped so a rejection goes to next(err)
+// and becomes a 500 for that one request (see the error handler near listen).
+for (const verb of ['get', 'post', 'put', 'patch', 'delete', 'use', 'all']) {
+  const orig = app[verb].bind(app);
+  app[verb] = (...args) => {
+    // app.get('setting') with one string argument is a settings read.
+    if (verb === 'get' && args.length === 1 && typeof args[0] === 'string') return orig(...args);
+    return orig(...args.map(fn => (typeof fn === 'function' && fn.length < 4)
+      ? function asyncSafe(req, res, next) {
+          try {
+            const out = fn(req, res, next);
+            if (out && typeof out.catch === 'function') out.catch(next);
+            return out;
+          } catch (e) { return next(e); }
+        }
+      : fn));
+  };
+}
 
 // ── Native apps (CORS) ──────────────────────────────────────────────────────
 // The website is served from this server, so its requests are same-origin and
@@ -279,7 +299,7 @@ app.use('/api', (req, res, next) => {
   if (origin && CORS_ORIGINS.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Blob-Mime');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
     res.setHeader('Access-Control-Max-Age', '600');
     if (req.method === 'OPTIONS') return res.status(204).end();
@@ -348,11 +368,11 @@ if (STRIPE_SECRET) {
     stripe = require('stripe')(STRIPE_SECRET, opts);
   } catch (e) { console.error('Stripe SDK failed to load — billing disabled:', e.message); }
 }
-// Fully configured means: a key, both prices for every tier, and the storage
-// price. A tier with no prices cannot be billed, so anything short of that
+// Fully configured means: a key, a webhook secret, both prices for every tier,
+// and the storage price. A tier with no prices cannot be billed, so anything short of that
 // leaves billing switched off rather than half-wired.
 function stripeReady() {
-  return !!(stripe && PRICE_STORAGE
+  return !!(stripe && STRIPE_WH_SECRET && PRICE_STORAGE
             && TIERS.every(t => priceIdsFor(t.id).fee && priceIdsFor(t.id).seat));
 }
 const isFeePrice  = id => !!id && allFeeIds().includes(id);
@@ -590,13 +610,32 @@ function maybeAutoSnapshot(accountId, data) {
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
+// Request fields that must be text. A JSON body can carry an object or a
+// number where a password should be; String() would turn {} into a
+// fifteen-character "password", and bcrypt throws on anything else.
+const textOnly = v => (typeof v === 'string' ? v : '');
 app.get('/api/ping', (req, res) => res.json({ ok: true, app: 'buildlog-server' }));
 
 app.post('/api/signup', async (req, res) => {
   const { company, name, email, password } = req.body || {};
-  if (!name || !email || !password) return res.status(400).json({ error: 'Name, email, and password are required' });
+  // Anything other than text (an object, a number, an array) is refused here:
+  // bcrypt throws on non-strings, and a throw from an async route used to
+  // take the whole process down.
+  if (typeof name !== 'string' || !name.trim() || typeof email !== 'string' || !email.trim()
+      || typeof password !== 'string' || !password
+      || (company != null && typeof company !== 'string')) {
+    return res.status(400).json({ error: 'Name, email, and password must be text; company must be text when supplied' });
+  }
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-  const emailNorm = String(email).trim().toLowerCase();
+  // bcrypt only reads the first 72 bytes; refusing longer input means a
+  // password never silently matches a different, longer one.
+  if (Buffer.byteLength(password, 'utf8') > 72) return res.status(400).json({ error: 'Password must be at most 72 bytes' });
+  if (!/^[^\s@]+@[^\s@]+$/.test(email.trim()) || email.trim().length > 254) {
+    return res.status(400).json({ error: 'Enter a valid email address' });
+  }
+  const emailNorm = email.trim().toLowerCase();
+  const nameClean = name.trim().slice(0, 120);
+  const companyClean = typeof company === 'string' ? company.trim().slice(0, 120) : '';
   if (db.prepare(`SELECT id FROM accounts WHERE email=?`).get(emailNorm)) {
     return res.status(409).json({ error: 'An account with that email already exists' });
   }
@@ -625,7 +664,7 @@ app.post('/api/signup', async (req, res) => {
         db.prepare(`UPDATE members SET invited_at=? WHERE id=?`).run(now(), pending.id);
       }
       const emailed = (token !== pending.invite_token || !recent)
-        ? await sendJoinEmail(emailNorm, pending.name || String(name).trim(), `${PUBLIC_URL}/join/${token}`,
+        ? await sendJoinEmail(emailNorm, pending.name || nameClean, `${PUBLIC_URL}/join/${token}`,
                               owner.company, pending.role)
         : !!getMailer();
       console.log(`Sign-up by invited ${emailNorm} → join link for account ${owner.id}${emailed ? ' emailed' : ' (no email set up)'}`);
@@ -640,27 +679,34 @@ app.post('/api/signup', async (req, res) => {
   // billed_people = 1 from the start: the owner is the baseline, so the very
   // first person added is announced as "1 person joined" rather than being
   // quietly folded into a baseline taken after they arrived.
+  // Hashed off the event loop, and checked again afterwards: two sign-ups for
+  // the same address racing each other must not both get an account.
+  const passHash = await bcrypt.hash(password, 10);
+  if (db.prepare(`SELECT id FROM accounts WHERE email=?`).get(emailNorm)) {
+    return res.status(409).json({ error: 'An account with that email already exists' });
+  }
   const info = db.prepare(`INSERT INTO accounts (company,name,email,pass_hash,role,created_at,trial_ends,billed_people) VALUES (?,?,?,?,?,?,?,1)`)
-    .run(company || name + "'s Company", String(name).trim(), emailNorm, bcrypt.hashSync(password, 10), 'customer', now(), trialEnds);
+    .run(companyClean || nameClean + "'s Company", nameClean, emailNorm, passHash, 'customer', now(), trialEnds);
   const acct = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(info.lastInsertRowid);
   res.json({ token: createSession(acct.id), user: publicUser(acct) });
 });
 
 app.post('/api/login', (req, res) => {
-  const { email, password } = req.body || {};
-  const mail = String(email || '').trim().toLowerCase();
+  const { email } = req.body || {};
+  const password = textOnly((req.body || {}).password);
+  const mail = textOnly(email).trim().toLowerCase();
   const wrong = () => res.status(401).json({ error: 'Invalid email or password' });
 
   const acct = db.prepare(`SELECT * FROM accounts WHERE email=?`).get(mail);
   if (acct) {
-    if (!bcrypt.compareSync(password || '', acct.pass_hash)) return wrong();
+    if (!password || !bcrypt.compareSync(password, acct.pass_hash)) return wrong();
     return res.json({ token: createSession(acct.id), user: publicUser(acct) });
   }
 
   // Not an owner — try the member logins. Same form, same errors: which kind
   // of login an address is must not be something you can probe for.
   const m = db.prepare(`SELECT * FROM members WHERE email=? AND disabled=0`).get(mail);
-  if (!m || !m.pass_hash || !bcrypt.compareSync(password || '', m.pass_hash)) return wrong();
+  if (!m || !m.pass_hash || !password || !bcrypt.compareSync(password, m.pass_hash)) return wrong();
   const owner = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(m.account_id);
   if (!owner) return wrong();
   db.prepare(`UPDATE members SET last_seen=? WHERE id=?`).run(now(), m.id);
@@ -683,13 +729,15 @@ app.get('/api/me', auth, (req, res) => res.json({
 }));
 
 app.post('/api/change-password', auth, fullOnly, (req, res) => {
-  const { currentPassword, newPassword } = req.body || {};
+  const currentPassword = textOnly((req.body || {}).currentPassword);
+  const newPassword = textOnly((req.body || {}).newPassword);
   // Members change their own password, not the owner's.
   const hash = req.member ? req.member.pass_hash : req.account.pass_hash;
-  if (!hash || !bcrypt.compareSync(currentPassword || '', hash)) {
+  if (!hash || !currentPassword || !bcrypt.compareSync(currentPassword, hash)) {
     return res.status(401).json({ error: 'Current password is incorrect' });
   }
   if (!newPassword || newPassword.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  if (Buffer.byteLength(newPassword, 'utf8') > 72) return res.status(400).json({ error: 'New password must be at most 72 bytes' });
   const next = bcrypt.hashSync(newPassword, 10);
   if (req.member) db.prepare(`UPDATE members SET pass_hash=? WHERE id=?`).run(next, req.member.id);
   else db.prepare(`UPDATE accounts SET pass_hash=? WHERE id=?`).run(next, req.account.id);
@@ -901,8 +949,9 @@ app.get('/api/join/:token', (req, res) => {
 app.post('/api/join/:token', (req, res) => {
   const m = memberByInvite(req.params.token);
   if (!m) return res.status(404).json({ error: 'That invitation has been used or withdrawn' });
-  const password = String((req.body || {}).password || '');
+  const password = textOnly((req.body || {}).password);
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  if (Buffer.byteLength(password, 'utf8') > 72) return res.status(400).json({ error: 'Password must be at most 72 bytes' });
 
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(m.account_id);
   // The seat could have been spent between the invitation and this moment.
@@ -2127,7 +2176,7 @@ app.post('/api/billing/resume', auth, fullOnly, ownerOnly, async (req, res) => {
 
 // Pulls the live state back from Stripe. Used when the browser returns from
 // Checkout, so the app updates without waiting on the webhook.
-app.post('/api/billing/refresh', auth, fullOnly, async (req, res) => {
+app.post('/api/billing/refresh', auth, fullOnly, ownerOnly, async (req, res) => {
   if (!stripeReady()) return res.json({ ok: true, configured: false });
   const a = db.prepare(`SELECT * FROM accounts WHERE id=?`).get(req.account.id);
   if (!a.stripe_customer_id) return res.json({ ok: true, subscription: null });
@@ -3411,7 +3460,7 @@ app.delete('/api/admin/accounts/:id', auth, fullOnly, adminOnly, async (req, res
 //   owner  → the whole company account and everything in it
 //   member → only their own sign-in; the owner's projects are not theirs
 app.post('/api/account/delete', auth, fullOnly, async (req, res) => {
-  const password = String((req.body || {}).password || '');
+  const password = textOnly((req.body || {}).password);
   if (req.member) {
     if (!req.member.pass_hash || !bcrypt.compareSync(password, req.member.pass_hash)) {
       return res.status(401).json({ error: 'That password is not right' });
@@ -3458,6 +3507,17 @@ async function sweepSeatNotices() {
 }
 const _seatSweep = setInterval(() => { sweepSeatNotices().catch(() => {}); }, SEAT_NOTICE_MS);
 if (_seatSweep.unref) _seatSweep.unref();
+
+// Last in line: anything a handler threw or rejected with. One request fails;
+// the process and everyone else's requests carry on. Body-parser errors keep
+// their own status (a malformed JSON body is the caller's 400, not ours).
+app.use((err, req, res, next) => {
+  const status = Number(err && (err.status || err.statusCode)) || 500;
+  if (status >= 500) console.error('Request failed:', req.method, req.path, '-', (err && err.stack) || err);
+  if (res.headersSent) return next(err);
+  res.status(status >= 400 && status < 600 ? status : 500)
+     .json({ error: status >= 500 ? 'Something went wrong on the server — try again' : 'Bad request' });
+});
 
 app.listen(PORT, () => {
   console.log(`BuildLog server running → http://localhost:${PORT}`);

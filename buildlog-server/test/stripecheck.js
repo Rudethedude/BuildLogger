@@ -322,6 +322,20 @@ async function webhook(type, object, opts = {}) {
   const anonPortal = await req('POST', '/api/billing/portal');
   ok('portal needs a session', anonPortal.status === 401, anonPortal.status);
 
+  section('refresh keeps owner billing details private');
+  const member = await req('POST', '/api/members', {
+    name: 'Billing privacy reader', email: 'reader.' + Date.now() + '@test.local',
+  }, tok);
+  const joined = await req('POST', '/api/join/' + member.body.joinUrl.split('/join/')[1], { password: 'pw123456' });
+  ok('a team member can sign in', !!joined.body.token, joined);
+  const reads = () => mock.state.calls.filter(c => c.method === 'GET' && c.path === '/v1/subscriptions').length;
+  const callsBefore = reads();
+  const memberRefresh = await req('POST', '/api/billing/refresh', {}, joined.body.token);
+  ok('a team member cannot refresh private billing', memberRefresh.status === 403, memberRefresh);
+  ok('the refusal contains no card details', !memberRefresh.body.card, memberRefresh.body);
+  ok('the refusal never lists Stripe subscriptions', reads() === callsBefore);
+  await req('DELETE', '/api/members/' + member.body.member.id, undefined, tok);
+
   console.log(`\n${pass}/${pass + fail} passed`);
   mock.server.close();
   process.exit(fail ? 1 : 0);

@@ -152,28 +152,34 @@ actually changed.
 ## Billing (Stripe)
 
 Billing is off until it's configured. With no keys set, the server behaves
-exactly as it did before Stripe existed: plans can be picked in the app, the
+as a local installation: the tier follows team headcount, the
 card form records a brand/last4 summary for your own books, and nothing is
 charged. That's the mode to run in on a LAN or while self-hosting.
 
 ### Turning it on
 
-1. **Create four recurring prices** in the Stripe dashboard (Products → Add):
+1. **Create seven recurring prices** in the Stripe test dashboard (Products → Add):
 
    | Product | Price | Billing | Notes |
    |---|---|---|---|
-   | BuildLogger Solo | $19 | monthly | 50 GB included |
-   | BuildLogger Crew | $49 | monthly | 250 GB included |
-   | BuildLogger Company | $99 | monthly | 1 TB included |
+   | Crew service fee | $29 | monthly | `STRIPE_PRICE_FEE_CREW` |
+   | Crew additional person | $15 | monthly | `STRIPE_PRICE_SEAT_CREW` |
+   | Company service fee | $56 | monthly | `STRIPE_PRICE_FEE_COMPANY` |
+   | Company additional person | $12 | monthly | `STRIPE_PRICE_SEAT_COMPANY` |
+   | Enterprise service fee | $128 | monthly | `STRIPE_PRICE_FEE_ENTERPRISE` |
+   | Enterprise additional person | $9 | monthly | `STRIPE_PRICE_SEAT_ENTERPRISE` |
    | Extra Storage | $5 | monthly | **quantity = number of 100 GB blocks** |
 
-   The storage price must allow a quantity. Buying 3 blocks means one
+   Per-person prices use quantity = headcount minus one; the service fee
+   always has quantity one. The storage price must allow a quantity. Buying 3 blocks means one
    subscription item at quantity 3, not three items.
 
 2. **Set the environment** (see `.env.example`): `STRIPE_SECRET_KEY`,
-   `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, the four price IDs, and
-   `PUBLIC_URL`. Missing any of them leaves billing off, and the boot banner
-   names what's missing.
+   `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, the seven price IDs, and
+   `PUBLIC_URL`. Keep keys and prices in the same test account. A missing
+   secret key, webhook secret or required price leaves billing off; the boot
+   banner names missing settings. Set `PUBLIC_URL` to the actual HTTPS address
+   before testing hosted checkout returns and invitation links.
 
 3. **Point a webhook** at `https://your-server.com/api/stripe/webhook` and
    subscribe it to:
@@ -191,8 +197,9 @@ charged. That's the mode to run in on a LAN or while self-hosting.
 
 ### How money and storage line up
 
-A customer has one subscription holding a plan item plus, optionally, a storage
-item whose quantity is the number of 100 GB blocks. Changing plan or storage
+A customer should have one subscription holding a service-fee item, a per-person
+item for everyone after the first, and optionally a storage item whose quantity
+is the number of 100 GB blocks. Changing team headcount or storage
 rewrites those items with `proration_behavior: create_prorations`, so Stripe
 handles the mid-cycle maths. The account's quota is
 `plan allowance + blocks × 100 GB`, recomputed from whatever the subscription
