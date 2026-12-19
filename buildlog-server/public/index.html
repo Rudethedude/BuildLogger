@@ -8385,8 +8385,8 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         <a class="ld-nav-link" href="#ld-workflow">How it works</a>
         <a class="ld-nav-link" href="#ld-pricing">Pricing</a>
         <a class="ld-nav-link" href="#ld-faq">FAQ</a>
-        <a class="ld-nav-login" onclick="enterLoginFromLanding()">Log in</a>
-        <a class="ld-btn-primary" onclick="openSignupModal()">Start free</a>
+        <a class="ld-nav-login" href="#pageLogin" onclick="event.preventDefault();enterLoginFromLanding()">Log in</a>
+        <a class="ld-btn-primary" href="#signupModal" onclick="event.preventDefault();openSignupModal()">Start free</a>
       </nav>
     </div>
   </div>
@@ -8398,7 +8398,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         <h1 class="ld-h1"><span class="ld-h1-lead">Job photos in.</span>Punch lists, closeouts and <em>proof of work</em> out.</h1>
         <p class="ld-hero-sub">Snap it, note it, check it off. BuildLogger turns site photos into reports on <strong>your own letterhead</strong>, ready to print, sign and send. Built for landscapers, fence installers and small GCs who shoot from the truck, not a back office.</p>
         <div class="ld-hero-ctas">
-          <a class="ld-btn-primary" onclick="openSignupModal()">Start free — 1 month</a>
+          <a class="ld-btn-primary" href="#signupModal" onclick="event.preventDefault();openSignupModal()">Start free — 1 month</a>
           <a class="ld-btn-ghost" href="#ld-workflow">See how it works</a>
         </div>
         <div class="ld-hero-note">No credit card. No sales call. Set up your first project in 5 minutes.</div>
@@ -8692,7 +8692,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
     <div class="ld-wrap">
       <h2 class="ld-h2">Stop digging through the camera roll</h2>
       <p class="ld-section-sub">Set up your first project tonight. Shoot tomorrow's phase into it.</p>
-      <a class="ld-btn-primary" onclick="openSignupModal()">Start your free month</a>
+      <a class="ld-btn-primary" href="#signupModal" onclick="event.preventDefault();openSignupModal()">Start your free month</a>
     </div>
   </section>
 
@@ -8703,7 +8703,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         <a href="#ld-workflow">How it works</a>
         <a href="#ld-pricing">Pricing</a>
         <a href="#ld-faq">FAQ</a>
-        <a onclick="enterLoginFromLanding()">Log in</a>
+        <a href="#pageLogin" onclick="event.preventDefault();enterLoginFromLanding()">Log in</a>
       </div>
       <div class="ld-footer-copy">© 2026 BuildLogger · Built for the trades</div>
     </div>
@@ -8732,11 +8732,11 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
       <span id="bioLoginLabel">Sign in with Face ID</span>
     </button>
     <div class="login-signup-link">
-      New here? <a onclick="openSignupModal()">Create an account</a>
+      New here? <a href="#signupModal" onclick="event.preventDefault();openSignupModal()">Create an account</a>
     </div>
-    <div class="legal-links"><a onclick="openLegalPage('privacy')">Privacy</a> · <a onclick="openLegalPage('terms')">Terms</a></div>
+    <div class="legal-links"><a href="/privacy" data-legal="privacy" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('privacy')">Privacy</a> · <a href="/terms" data-legal="terms" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('terms')">Terms</a></div>
     <div class="login-back-to-site">
-      <a onclick="backToLanding()">‹ Back to site</a>
+      <a href="#ld-top" onclick="event.preventDefault();backToLanding()">‹ Back to site</a>
     </div>
     <div class="login-demo-accounts">
       <div class="demo-label">Demo Accounts — click to fill</div>
@@ -8819,8 +8819,8 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
       <div class="form-hint">Determines your default access level on each project's phases.</div>
     </div>
     <div class="form-hint legal-links legal-agree">By creating an account you agree to the
-      <a onclick="openLegalPage('terms')">Terms of Service</a> and
-      <a onclick="openLegalPage('privacy')">Privacy Policy</a>.</div>
+      <a href="/terms" data-legal="terms" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('terms')">Terms of Service</a> and
+      <a href="/privacy" data-legal="privacy" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('privacy')">Privacy Policy</a>.</div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closeSignupModal()">Cancel</button>
       <button class="btn-confirm" onclick="createAccount()">Create Account</button>
@@ -8978,7 +8978,7 @@ button.dash-stat:focus-visible { outline: 2px solid var(--focus); outline-offset
         </div>
         <button class="btn-secondary btn-danger-outline" style="font-size:0.98rem;padding:6px 14px" onclick="deleteMyAccount()">Delete…</button>
       </div>
-      <div class="legal-links" style="margin-top:14px"><a onclick="openLegalPage('privacy')">Privacy Policy</a> · <a onclick="openLegalPage('terms')">Terms of Service</a></div>
+      <div class="legal-links" style="margin-top:14px"><a href="/privacy" data-legal="privacy" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('privacy')">Privacy Policy</a> · <a href="/terms" data-legal="terms" target="_blank" rel="noopener" onclick="event.preventDefault();openLegalPage('terms')">Terms of Service</a></div>
     </div>
     <div class="settings-foot">
       <button class="btn-cancel" onclick="closeModal('securitySettingsModal')">Cancel</button>
@@ -10766,8 +10766,7 @@ function renderUserPill() {
   el.innerHTML = `
     <div class="user-pill-wrap" id="userPillWrap">
       <div class="user-pill" onclick="toggleUserDropdown()" role="button" tabindex="0"
-           aria-haspopup="menu" aria-expanded="false" aria-label="Account menu"
-           onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleUserDropdown();}">
+           aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">
         <div class="user-avatar" style="background:${u.color}">${initials}</div>
         <span class="user-name">${u.name}</span>
         <span class="user-role-tag role-${ROLE_LABELS[u.role] ? u.role : 'owner'}">${ROLE_LABELS[u.role] || ROLE_LABELS.owner}</span>
@@ -12783,6 +12782,12 @@ const IS_NATIVE_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform &
 const API_BASE = (window.BUILDLOG_API ||
   (IS_NATIVE_APP ? ((() => { try { return localStorage.getItem('buildlog_api'); } catch (e) { return null; } })() || BUILDLOG_SERVER_URL) : '')
 ).replace(/\/+$/, '');
+// The policy links carry the same address a tap opens (openLegalPage), so a
+// keyboard, "open in new tab" or long-press goes to the server's page, not
+// to a file inside the app.
+document.querySelectorAll('a[data-legal]').forEach(a => {
+  a.setAttribute('href', API_BASE + '/' + (a.dataset.legal === 'terms' ? 'terms' : 'privacy'));
+});
 let serverMode = false;
 let authToken = null;
 try { authToken = localStorage.getItem('buildlog_token'); } catch (e) {}
@@ -12888,6 +12893,7 @@ function newSessionGen() {
   // Declared further down the page; harmless if this ever runs before them.
   try { _pollingUploads = false; } catch (e) {}
   try { _blPushing = false; } catch (e) {}
+  try { _revokingShare = null; } catch (e) {}
   return _sessionGen;
 }
 
@@ -17624,51 +17630,110 @@ async function openApprovalShare(projectId, reportId) {
   await createApprovalLink();
 }
 
+// A share call belongs to the account and the report it started on. Every
+// await below can let the person sign out, sign in to another company (whose
+// jobs may carry the same project and report ids), or open a different
+// report's window; answers that arrive after any of that are dropped.
+function shareJobOf(pid, rid) {
+  const gen = _sessionGen;
+  return {
+    pid, rid,
+    live: () => gen === _sessionGen,
+    // The share window still shows this report (it may have been closed or
+    // pointed at another report meanwhile).
+    showing: () => gen === _sessionGen && !!_shareRef && _shareRef.pid === pid && _shareRef.rid === rid,
+  };
+}
+
+// fetch() itself failing (offline, DNS, CORS) rejects with a TypeError; any
+// other error from api() carries the server's own words or its status.
+function shareErrorText(e, fallback) {
+  if (e && e.name === 'TypeError') return 'Could not reach the server.';
+  return (e && e.message) || fallback;
+}
+
+function redrawAfterShareChange() {
+  renderDetail();
+  if ((document.querySelector('.page.active') || {}).id === 'pageReports') renderReportsPage();
+}
+
 async function createApprovalLink() {
   if (!_shareRef) return;
-  const ref = reportRef(_shareRef.pid, _shareRef.rid); if (!ref) return;
+  const job = shareJobOf(_shareRef.pid, _shareRef.rid);
+  const ref = reportRef(job.pid, job.rid); if (!ref) return;
   renderApprovalShare({ loading: true });
   // The page the client will see, built by the same renderer that prints it.
   const html = reportHTML(ref.p, ref.r, false);
+  let j;
   try {
-    const res = await fetch(API_BASE + '/api/reports/share', {
+    j = await api('/api/reports/share', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + authToken },
       body: JSON.stringify({
-        projectId: _shareRef.pid, reportId: _shareRef.rid,
+        projectId: job.pid, reportId: job.rid,
         title: reportTitleOf(ref.p, ref.r), projectName: ref.p.name,
         html, css: reportDocCSS(), blobIds: blobIdsIn(html),
       }),
     });
-    const j = await res.json();
-    if (!res.ok) { renderApprovalShare({ error: j.error || 'Could not make the link' }); return; }
-    ref.r.approval = j;
-    saveState();
-    renderApprovalShare(j);
-    renderDetail();
-    if ((document.querySelector('.page.active') || {}).id === 'pageReports') renderReportsPage();
   } catch (e) {
-    renderApprovalShare({ error: 'Could not reach the server' });
+    if (isStale(e) || !job.live()) return;   // another account now: not its window
+    if (job.showing()) {
+      renderApprovalShare({ error: shareErrorText(e, 'Could not make the link') });
+    }
+    return;
   }
+  if (!job.live()) return;
+  // Looked up again: the report may have been deleted while the link was made.
+  const now = reportRef(job.pid, job.rid);
+  if (!now) return;
+  now.r.approval = j;
+  saveState();
+  if (job.showing()) renderApprovalShare(j);
+  redrawAfterShareChange();
 }
 
+// Turning a link off only counts once the server says so. Until then the
+// report keeps its link (it still works for whoever holds it) and the window
+// says the attempt failed, with the button still there to try again.
+let _revokingShare = null;       // token being turned off, so a double press sends once
+// Tokens this session has turned off: a link list fetched before the server
+// took the revoke must not bring them back.
+const _revokedShares = new Set();
 async function revokeApprovalLink() {
   if (!_shareRef) return;
-  const ref = reportRef(_shareRef.pid, _shareRef.rid); if (!ref) return;
+  const job = shareJobOf(_shareRef.pid, _shareRef.rid);
+  const ref = reportRef(job.pid, job.rid); if (!ref) return;
   const a = approvalOf(ref.r);
-  if (!a || !a.token) return;
+  if (!a || !a.token || _revokingShare === a.token) return;
+  const token = a.token;
   if (!await blConfirm('Turn off this link? Anyone holding it will see that it has expired.',
                        { title: 'Turn off the link', confirm: 'Turn it off' })) return;
+  if (!job.live() || _revokingShare === token) return;
+  _revokingShare = token;
+  if (job.showing()) renderApprovalShare({ ...a, busy: true });
+  let failure = null;
   try {
-    await fetch(API_BASE + '/api/shares/' + encodeURIComponent(a.token) + '/revoke', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + authToken },
-    });
-  } catch (e) {}
-  delete ref.r.approval;
-  saveState();
-  renderApprovalShare(null);
-  renderDetail();
-  if ((document.querySelector('.page.active') || {}).id === 'pageReports') renderReportsPage();
+    const j = await api('/api/shares/' + encodeURIComponent(token) + '/revoke', { method: 'POST' });
+    if (!j || j.ok !== true) failure = 'The server did not confirm the link was turned off.';
+  } catch (e) {
+    failure = isStale(e) ? 'stale' : shareErrorText(e, 'Could not turn the link off.');
+  } finally {
+    if (_revokingShare === token) _revokingShare = null;
+  }
+  if (failure === 'stale' || !job.live()) return;    // a different account now: leave its screen alone
+  const now = reportRef(job.pid, job.rid);
+  const cur = now && approvalOf(now.r);
+  if (failure) {
+    if (job.showing()) renderApprovalShare({ ...(cur || a), revokeError: failure });
+    return;
+  }
+  _revokedShares.add(token);
+  // Only the link that was turned off is removed; one rebuilt meanwhile stays.
+  if (now && cur && cur.token === token) {
+    delete now.r.approval;
+    saveState();
+  }
+  if (job.showing()) renderApprovalShare(now ? approvalOf(now.r) : null);
+  redrawAfterShareChange();
 }
 
 function renderApprovalShare(st) {
@@ -17693,8 +17758,11 @@ function renderApprovalShare(st) {
     return;
   }
   const approved = !!st.approvedAt;
+  const busy = !!st.busy;
   body.innerHTML = `
-    ${approved ? `<div class="share-approved">${ICON_CHECK}
+    ${st.revokeError ? `<div class="bill-usage-warn" role="alert" id="shareRevokeError">
+        The link is still on: ${escHtml(st.revokeError)} Try again when you are back online.</div>` : ''}
+    ${approved ?`<div class="share-approved">${ICON_CHECK}
         <div><strong>Approved by ${escHtml(st.approvedName || 'the client')}</strong>
         ${escHtml(fmtWhen(st.approvedAt))}
         ${st.approvedNote ? `<div class="mod-row-sub">&ldquo;${escHtml(st.approvedNote)}&rdquo;</div>` : ''}
@@ -17717,8 +17785,8 @@ function renderApprovalShare(st) {
       ${st.expiresAt ? `or on ${escHtml(fmtWhen(st.expiresAt))}` : ''}.
     </div>
     <div class="share-acts" style="margin-top:12px">
-      <button type="button" class="btn-cancel" onclick="createApprovalLink()">Rebuild with the latest</button>
-      <button type="button" class="btn-cancel danger" onclick="revokeApprovalLink()">Turn it off</button>
+      <button type="button" class="btn-cancel" onclick="createApprovalLink()"${busy ? ' disabled' : ''}>Rebuild with the latest</button>
+      <button type="button" class="btn-cancel danger" id="shareRevokeBtn" onclick="revokeApprovalLink()"${busy ? ' disabled aria-busy="true"' : ''}>${busy ? 'Turning it off…' : st.revokeError ? 'Try turning it off again' : 'Turn it off'}</button>
     </div>`;
   blEnhanceA11y(body);
 }
@@ -17741,14 +17809,20 @@ function closeApprovalShare() {
 
 // What came back from the people holding links. Merged into the reports so the
 // cards and the printed page can show it.
+// The list is one account's: if the person signs out or another company signs
+// in before it arrives (or before its body is read), it is dropped, even when
+// that company happens to have jobs and reports with the same ids.
 async function refreshApprovals() {
   if (!authToken) return;
+  const gen = _sessionGen;
   try {
     const res = await fetch(API_BASE + '/api/shares', { headers: { Authorization: 'Bearer ' + authToken } });
-    if (!res.ok) return;
+    if (gen !== _sessionGen || !res.ok) return;
     const j = await res.json();
+    if (gen !== _sessionGen) return;
     let touched = false;
     (j.shares || []).forEach(sh => {
+      if (sh && _revokedShares.has(sh.token)) return;
       const ref = reportRef(sh.projectId, sh.reportId);
       if (!ref) return;
       const was = JSON.stringify(ref.r.approval || null);
@@ -25734,9 +25808,13 @@ document.addEventListener('DOMContentLoaded', scheduleLibrarySize);
   }
   window.blEnhanceA11y = enhance;
 
-  // Enter / Space activate anything we turned into a button
+  // Enter / Space activate anything we turned into a button. An element whose
+  // own onkeydown already handled the key (and called preventDefault) is left
+  // alone, so one press never runs its action twice — a toggle like the
+  // account menu would otherwise open and shut again in the same keystroke.
   document.addEventListener('keydown', e => {
     if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    if (e.defaultPrevented || e.repeat) return;
     const el = e.target;
     if (!el || !el.getAttribute) return;
     if (el.getAttribute('role') !== 'button') return;
