@@ -24,10 +24,10 @@ Anyone in Share & Access can be emailed a link that opens a phone-friendly
 upload page — no account, no app install. Photos land on the server and the
 app pulls them into the right phase every 20 seconds while you're signed in.
 
-Email sending is optional:
+Email sending is optional (nodemailer is a regular dependency, installed by
+`npm install`):
 
 ```bash
-npm install nodemailer                     # only needed if you want emails sent
 SMTP_URL='smtps://user:pass@smtp.host:465' \
 SMTP_FROM='BuildLogger <no-reply@yourco.com>' \
 PUBLIC_URL='https://buildlog.yourco.com' \
@@ -35,7 +35,14 @@ node server.js
 ```
 
 Without `SMTP_URL` nothing is emailed and the app hands you the link to send
-yourself — the link works either way. Set `PUBLIC_URL` whenever the server sits
+yourself — the link works either way. With `SMTP_URL` set the server checks the
+SMTP server at boot (`Invite email → SMTP verified` or `SMTP NOT WORKING`), and
+`/api/health` carries a `mail` check: `ok` when unconfigured or working, `warn`
+(health `degraded`, never `down`) when the SMTP server cannot be reached,
+rejects the login, or refuses a message. An invite only reports `emailed: true`
+once the SMTP server has accepted it; the SMTP password is never shown in
+health or logs. `npm run test:mail` exercises all of this against a local
+SMTP sink. Set `PUBLIC_URL` whenever the server sits
 behind a proxy or tunnel, so invite links point somewhere a phone can reach.
 Links expire (7/30/90 days) and can be revoked from `/api/invites/:id/revoke`.
 

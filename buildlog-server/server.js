@@ -691,7 +691,7 @@ app.post('/api/signup', async (req, res) => {
       const emailed = (token !== pending.invite_token || !recent)
         ? await sendJoinEmail(emailNorm, pending.name || nameClean, `${PUBLIC_URL}/join/${token}`,
                               owner.company, pending.role)
-        : !!getMailer();
+        : (getMailer(), mailState.ready);   // sent under a minute ago, if mail is working
       console.log(`Sign-up by invited ${emailNorm} → join link for account ${owner.id}${emailed ? ' emailed' : ' (no email set up)'}`);
       return res.json({ invited: true, emailed });
     }
@@ -2881,7 +2881,7 @@ const isLoopback = req => {
 };
 
 app.get('/api/health', async (req, res) => {
-  const checks = [checkDatabase(), await checkStorage(), checkDisk(), checkBackup(), checkRestore()];
+  const checks = [checkDatabase(), await checkStorage(), checkDisk(), checkBackup(), checkRestore(), checkMail()];
   const failed = checks.filter(c => c.level === 'fail');
   const warned = checks.filter(c => c.level === 'warn');
   const urgent = warned.filter(c => c.urgent);
@@ -3099,11 +3099,40 @@ function inviteBaseUrl(req) {
   return `${proto}://${req.get('host')}`;
 }
 
-// Email is optional. With SMTP_URL set and nodemailer installed the invite is
-// sent for you; without either, the app hands the user the link to send however
-// they like. Neither case is an error.
+// Email is optional. With SMTP_URL set the invite is sent for you; without it,
+// the app hands the user the link to send however they like. Not configuring
+// email is not an error — but configuring it and having it not work is, and
+// health says so instead of claiming "SMTP configured" on the strength of an
+// environment variable. nodemailer is a declared dependency (the watchdog's
+// email alerts use it too).
 let _mailer = null;
 let _mailerTried = false;
+const mailState = {
+  configured: !!process.env.SMTP_URL,
+  ready: false,          // the SMTP server last answered a verify or took a message
+  checkedAt: null,
+  problem: null,         // why mail is not going out, when it is not
+  lastSentAt: null,
+  lastFailedAt: null,
+};
+// Errors from the transport can echo the connection string; never repeat
+// the password in a log line or a health detail.
+function scrubMailError(e) {
+  let msg = String((e && e.message) || e || 'unknown error');
+  const raw = process.env.SMTP_URL || '';
+  try {
+    const u = new URL(raw);
+    if (u.password) msg = msg.split(u.password).join('***').split(decodeURIComponent(u.password)).join('***');
+  } catch {}
+  if (raw) msg = msg.split(raw).join('SMTP_URL');
+  return msg.slice(0, 300);
+}
+function noteMail(ok, e) {
+  const t = now();
+  mailState.checkedAt = t;
+  mailState.ready = ok;
+  if (ok) { mailState.problem = null; } else { mailState.problem = scrubMailError(e); mailState.lastFailedAt = t; }
+}
 function getMailer() {
   if (_mailerTried) return _mailer;
   _mailerTried = true;
@@ -3112,10 +3141,51 @@ function getMailer() {
     const nodemailer = require('nodemailer');
     _mailer = nodemailer.createTransport(process.env.SMTP_URL);
   } catch (e) {
-    console.warn('SMTP_URL is set but nodemailer is not installed — run: npm install nodemailer');
+    noteMail(false, 'SMTP_URL could not be used: ' + scrubMailError(e));
+    console.warn('Email disabled —', mailState.problem);
     _mailer = null;
   }
   return _mailer;
+}
+// Asks the SMTP server whether it will talk to us (connect, greet, log in).
+async function verifyMail() {
+  const mailer = getMailer();
+  if (!mailer) return false;
+  try { await mailer.verify(); noteMail(true); }
+  catch (e) { noteMail(false, e); }
+  return mailState.ready;
+}
+// The one way a message leaves this server. Resolves only once the SMTP
+// server has accepted it for every recipient; rejects otherwise, so a caller
+// can tell "sent" from "tried".
+async function deliverMail(message) {
+  const mailer = getMailer();
+  if (!mailer) throw new Error(mailState.problem || 'email is not configured (SMTP_URL)');
+  try {
+    const info = await mailer.sendMail({
+      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>', ...message });
+    const rejected = (info && info.rejected) || [];
+    if (rejected.length || !info || !(info.accepted || []).length) {
+      throw new Error('the SMTP server refused ' + (rejected.length ? rejected.length + ' recipient(s)' : 'the message'));
+    }
+    noteMail(true);
+    mailState.lastSentAt = mailState.checkedAt;
+    return info;
+  } catch (e) {
+    noteMail(false, e);
+    throw new Error(mailState.problem);
+  }
+}
+// Mail as reported by /api/health. Unconfigured is fine (links are shown to
+// copy); configured but failing is a warning — nothing is lost, but invites
+// and alerts the owner believes went out did not.
+function checkMail() {
+  if (!mailState.configured) return { name: 'mail', level: 'ok', detail: 'not configured — invite links are shown to copy' };
+  if (mailState.problem) return { name: 'mail', level: 'warn', detail: 'email not going out: ' + mailState.problem,
+                                  checkedAt: mailState.checkedAt, lastSentAt: mailState.lastSentAt };
+  if (!mailState.ready) return { name: 'mail', level: 'ok', detail: 'SMTP not checked yet' };
+  return { name: 'mail', level: 'ok', detail: 'SMTP server accepting mail',
+           checkedAt: mailState.checkedAt, lastSentAt: mailState.lastSentAt };
 }
 
 async function sendInviteEmail(to, name, link, target, company) {
@@ -3129,8 +3199,7 @@ async function sendInviteEmail(to, name, link, target, company) {
     'No app to install and no account to make.', '',
   ].join('\n');
   try {
-    await mailer.sendMail({
-      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+    await deliverMail({
       to, subject: `Photos needed: ${target}`, text,
     });
     return true;
@@ -3175,8 +3244,7 @@ async function sendSeatChangeEmail(a, added, wasTotal, nowTotal) {
     'BuildLogger',
   ].join('\n');
   try {
-    await mailer.sendMail({
-      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+    await deliverMail({
       to: a.email,
       subject: `${added} ${added === 1 ? 'person' : 'people'} added — your next invoice is $${nowTotal}`,
       text,
@@ -3202,8 +3270,7 @@ async function sendJoinEmail(to, name, link, company, role) {
     'After that you sign in with your own email address and password.', '',
   ].join('\n');
   try {
-    await mailer.sendMail({
-      from: process.env.SMTP_FROM || 'BuildLogger <no-reply@buildlog.app>',
+    await deliverMail({
       to, subject: `Your BuildLogger sign-in for ${company}`, text,
     });
     return true;
@@ -3799,9 +3866,15 @@ app.listen(PORT, () => {
                 return `${t.name} $${t.fee}+$${t.rate} ` +
                        `(${r.from}${r.to === Infinity ? '+' : '–' + r.to})`;
               }).join(', ') + ' — cheapest tier chosen for you, no cap, nobody blocked');
-  console.log(process.env.SMTP_URL
-    ? 'Invite email           → SMTP configured'
-    : 'Invite email           → not configured (set SMTP_URL to email invites; links still work)');
+  if (process.env.SMTP_URL) {
+    // Proved rather than assumed, like R2 below: a wrong host or password
+    // should show at boot and in /api/health, not as invites nobody got.
+    verifyMail().then(ok => console.log(ok
+      ? 'Invite email           → SMTP verified'
+      : 'Invite email           → SMTP NOT WORKING — ' + mailState.problem + ' (links still work)'));
+  } else {
+    console.log('Invite email           → not configured (set SMTP_URL to email invites; links still work)');
+  }
   if (r2) {
     console.log(`Photo storage          → Cloudflare R2, bucket "${R2_CFG.bucket}"`);
     // Proved rather than assumed: bad credentials should surface at boot, not
