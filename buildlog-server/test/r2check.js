@@ -34,7 +34,7 @@ const PHOTO = crypto.randomBytes(64 * 1024);
 const hashOf = b => crypto.createHash('sha256').update(b).digest('hex').slice(0, 32);
 
 (async () => {
-  await mock.listen(4569);
+  await mock.listen(Number(process.env.R2_MOCK_PORT || 4569));   // the server's R2_ENDPOINT port
   console.log('\n=== Photos on R2 ===');
 
   const email = 'r2' + Date.now() + '@test.local';

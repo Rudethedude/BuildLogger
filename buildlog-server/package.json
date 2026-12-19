@@ -36,12 +36,23 @@
     "backup": "node tools/backup.js",
     "restore:check": "node tools/restore-check.js",
     "watchdog": "node tools/watchdog.js",
-    "alert:test": "node tools/watchdog.js --test"
+    "alert:test": "node tools/watchdog.js --test",
+    "sync:release": "node tools/sync.js --release",
+    "test:sync": "node test/synccheck.js",
+    "test:regression": "node test/regression-baseline.js",
+    "test:baseline": "node test/regression-baseline.js",
+    "test:release": "node test/regression-baseline.js --release"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "express": "^4.22.3",
     "nodemailer": "^10.6.8",
     "stripe": "^22.6.0"
+  },
+  "devDependencies": {
+    "aws4": "1.13.2",
+    "fake-indexeddb": "6.2.4",
+    "jsdom": "26.1.0",
+    "playwright": "1.66.1"
   }
 }

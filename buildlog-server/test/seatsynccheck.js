@@ -60,7 +60,7 @@ function owed(accountId) {
 }
 
 (async () => {
-  await mock.listen(4242);
+  await mock.listen(Number(process.env.STRIPE_MOCK_PORT || 4242));   // the server's STRIPE_API_BASE port
   const email = 'seats' + Date.now() + '@test.local';
   const su = await req('POST', '/api/signup', { company: 'Seat Co', name: 'Owner', email, password: 'pw123456' });
   const tok = su.body.token, accountId = su.body.user.id;

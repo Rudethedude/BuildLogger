@@ -56,5 +56,5 @@ setTimeout(async () => {
   if (sel) { sel.value = ph1; sel.dispatchEvent(new w.Event('change')); await wait(80);
     v = view(); ok('the phone phase picker keeps the checklist', v.checklist && v.ws === 'list', JSON.stringify(v)); }
   ok('no script errors', errs.length === 0, errs.join(' | '));
-  console.log(`${pass}/${pass + fail}`); process.exit(0);
+  console.log(`${pass}/${pass + fail} passed`); process.exit(fail ? 1 : 0);
 }, 900);
