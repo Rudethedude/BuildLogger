@@ -53,6 +53,11 @@
      node tools/watchdog.js --test      send a test alert and exit
      node tools/watchdog.js --force     alert on current state even if unchanged
      node tools/watchdog.js --quiet     print nothing when all is well
+     node tools/watchdog.js --emit-json do not deliver; print {"alerts":[…]} as
+                                        the last stdout line (the in-process
+                                        scheduler in tools/operations.js
+                                        delivers them and retries until a
+                                        channel confirms)
    =========================================================================== */
 'use strict';
 const fs = require('fs');
@@ -62,6 +67,8 @@ const argv   = process.argv.slice(2);
 const TEST   = argv.includes('--test');
 const FORCE  = argv.includes('--force');
 const QUIET  = argv.includes('--quiet');
+const EMIT   = argv.includes('--emit-json');
+const emitted = [];
 
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -134,6 +141,7 @@ async function emailAlert(subject, message) {
 }
 
 async function deliver(title, message, { urgent = false, good = false } = {}) {
+  if (EMIT) { emitted.push({ title, body: message, urgent: !!urgent, good: !!good }); return ['emit']; }
   const priority = urgent ? 'urgent' : good ? 'low' : 'high';
   const tags = good ? ['white_check_mark'] : urgent ? ['rotating_light'] : ['warning'];
   const sent = [];
@@ -164,7 +172,8 @@ async function gather() {
     out.push({
       id: 'server', level: 'fail', urgent: true,
       detail: `the server is not answering on ${HEALTH_URL} (${e.message}). ` +
-              `It may have crashed or been stopped. Try: systemctl status buildlogger`,
+              `It may have crashed or been stopped. ` +
+              (process.env.RENDER ? 'Check Render → Logs.' : 'Try: systemctl status buildlogger'),
     });
   }
 
@@ -236,7 +245,16 @@ const ago = iso => {
 
 // What to actually do about it. An alert that says "disk warn" at 2am is a
 // puzzle; an alert that says which command to run is a task.
-const REMEDY = {
+const RENDER_REMEDY = {
+  server:   'Render dashboard → buildlogger → Logs and Events. If a deploy broke it, see OPERATIONS.md "Rolling back on Render"',
+  database: 'usually a full disk. Render Shell: df -h /var/data && ls -l /var/data',
+  storage:  'check the R2 token has not expired or been rotated in the Cloudflare dashboard',
+  disk:     'Render Shell: du -sh /var/data/*; local photos can move to R2 with node tools/migrate-blobs.js; or grow the disk in the dashboard',
+  backup:   'Render Shell: node tools/backup.js and read the error',
+  restore:  'the backups are not restorable. Render Shell NOW: node tools/backup.js && node tools/restore-check.js',
+  scheduler:'Render Shell: cat /var/data/ops-schedule.json — shows which scheduled job failed and any undelivered alerts',
+};
+const REMEDY_HOST = {
   server:   'ssh in and run: systemctl status buildlogger, then journalctl -u buildlogger -n 100',
   database: 'usually a full disk or a bad mount. Check: df -h and ls -l $DATA_DIR',
   storage:  'check the R2 token has not expired or been rotated in the Cloudflare dashboard',
@@ -244,6 +262,8 @@ const REMEDY = {
   backup:   'run it by hand and read the error: node tools/backup.js',
   restore:  'the backups are not restorable. Take a fresh one and check it NOW: node tools/backup.js && node tools/restore-check.js',
 };
+// Render sets RENDER=true in every service; there is no systemctl there.
+const REMEDY = process.env.RENDER ? RENDER_REMEDY : REMEDY_HOST;
 
 async function main() {
   if (TEST) {
@@ -291,6 +311,7 @@ async function main() {
   }
 
   writeState({ open: nextOpen, lastRun: new Date().toISOString() });
+  if (EMIT) process.stdout.write('\n' + JSON.stringify({ alerts: emitted }) + '\n');
 
   // Exit code mirrors severity, so a cron MAILTO or a systemd OnFailure= has
   // something to key off even with no alert channel configured.

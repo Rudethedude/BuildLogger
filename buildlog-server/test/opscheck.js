@@ -29,7 +29,11 @@ const { DatabaseSync } = require('node:sqlite');
 const MOCK_PORT = Number(process.env.OPS_MOCK_PORT || 4573);
 const MOCK = 'http://localhost:' + MOCK_PORT;
 const PORT = Number(process.env.OPS_PORT || 3821);
-const DATA = process.env.OPS_DATA || '/tmp/claude-0/opsdata';
+// Default under the OS temp directory (not a fixed /tmp/claude-0 path, which
+// other machines and sandboxes cannot write). Scratch files sit beside DATA.
+const SCRATCH = process.env.OPS_DATA ? path.dirname(path.resolve(process.env.OPS_DATA))
+  : fs.mkdtempSync(path.join(require('os').tmpdir(), 'buildlog-opscheck-'));
+const DATA = process.env.OPS_DATA || path.join(SCRATCH, 'opsdata');
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
 
@@ -163,8 +167,8 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   const restored = zlib.gunzipSync(stored);
   ok('it gunzips to the recorded size', restored.length === state().lastBytes,
      { got: restored.length, want: state().lastBytes });
-  fs.writeFileSync('/tmp/claude-0/ops-peek.db', restored);
-  const peek = new DatabaseSync('/tmp/claude-0/ops-peek.db', { readOnly: true });
+  fs.writeFileSync(path.join(SCRATCH, 'ops-peek.db'), restored);
+  const peek = new DatabaseSync(path.join(SCRATCH, 'ops-peek.db'), { readOnly: true });
   const acc = peek.prepare('SELECT email FROM accounts WHERE email=?').get(email);
   ok('and the account really is inside it', acc && acc.email === email, acc);
   peek.close();
@@ -211,7 +215,7 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   await r2.del(truncKey);
 
   section('restore check: a valid gzip that is not our database must FAIL');
-  const wrongDb = '/tmp/claude-0/ops-wrong.db';
+  const wrongDb = path.join(SCRATCH, 'ops-wrong.db');
   fs.rmSync(wrongDb, { force: true });
   const w = new DatabaseSync(wrongDb); w.exec('CREATE TABLE something_else (x)'); w.close();
   const wrongKey = 'backups/buildlog-2030-01-02T0300Z.db.gz';
