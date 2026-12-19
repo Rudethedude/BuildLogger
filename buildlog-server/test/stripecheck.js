@@ -131,17 +131,18 @@ async function webhook(type, object, opts = {}) {
   section('the same event is only applied once');
   // Storage is the one thing on the subscription the customer still chooses, so
   // it is what a replay has to be proved not to move.
-  const dup = await webhook('customer.subscription.updated',
-    { ...sub, items: { data: [{ id: 'si_st', price: { id: 'price_storage' }, quantity: 4, current_period_end: sub.current_period_end }] } },
-    { id: 'evt_dup_fixed' });
+  // Handlers read the subscription back from Stripe, so the mock holds what
+  // Stripe would hold at the moment each event is sent.
+  const at = q => ({ ...sub, items: { data: [{ id: 'si_st', price: { id: 'price_storage' }, quantity: q, current_period_end: sub.current_period_end }] } });
+  mock.state.subs[sub.id] = at(4);
+  const dup = await webhook('customer.subscription.updated', at(4), { id: 'evt_dup_fixed' });
   ok('first delivery accepted', dup.status === 200 && !dup.body.duplicate, dup.body);
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('blocks taken from the subscription', b.blocks === 4, b.blocks);
 
   // Replay the same id after the subscription changed again: must be ignored
-  await webhook('customer.subscription.updated',
-    { ...sub, items: { data: [{ id: 'si_st', price: { id: 'price_storage' }, quantity: 9, current_period_end: sub.current_period_end }] } },
-    { id: 'evt_dup_fixed' });
+  mock.state.subs[sub.id] = at(9);
+  await webhook('customer.subscription.updated', at(9), { id: 'evt_dup_fixed' });
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('replayed event ignored (still 4 blocks)', b.blocks === 4, b.blocks);
 
@@ -229,13 +230,15 @@ async function webhook(type, object, opts = {}) {
      rf.body.blocks === 0, rf.body);
 
   section('payment failure and recovery');
-  await webhook('invoice.payment_failed', { id: 'in_1', customer: customerId });
+  mock.state.subs[sub.id].status = 'past_due';
+  await webhook('invoice.payment_failed', { id: 'in_1', customer: customerId, subscription: sub.id });
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('marked past_due', b.subscription.status === 'past_due', b.subscription);
   ok('past_due still counts as live', b.subscription.live === true, b.subscription);
   ok('uploads continue while past_due', b.uploads.ok === true, b.uploads);
 
-  await webhook('invoice.paid', { id: 'in_2', customer: customerId });
+  mock.state.subs[sub.id].status = 'active';
+  await webhook('invoice.paid', { id: 'in_2', customer: customerId, subscription: sub.id });
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('back to active after payment', b.subscription.status === 'active', b.subscription);
 
@@ -282,8 +285,8 @@ async function webhook(type, object, opts = {}) {
 
   section('cancellation keeps the data and the grace period');
   const recent = Math.floor(Date.now() / 1000) - 2 * 86400;   // ended 2 days ago
-  await webhook('customer.subscription.deleted',
-    { ...mock.state.subs[sub.id], status: 'canceled', current_period_end: recent });
+  Object.assign(mock.state.subs[sub.id], { status: 'canceled', current_period_end: recent });
+  await webhook('customer.subscription.deleted', { ...mock.state.subs[sub.id] });
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('status canceled', b.subscription.status === 'canceled', b.subscription);
   ok('the band is preserved so nothing is stranded', b.plan === 'crew', b.plan);
@@ -293,8 +296,8 @@ async function webhook(type, object, opts = {}) {
   ok('blob upload works inside grace', blobOkRes.status === 200, blobOkRes);
 
   const old = Math.floor(Date.now() / 1000) - 40 * 86400;     // ended 40 days ago
-  await webhook('customer.subscription.deleted',
-    { ...mock.state.subs[sub.id], status: 'canceled', current_period_end: old });
+  Object.assign(mock.state.subs[sub.id], { status: 'canceled', current_period_end: old });
+  await webhook('customer.subscription.deleted', { ...mock.state.subs[sub.id] });
   b = (await req('GET', '/api/billing', undefined, tok)).body;
   ok('uploads blocked past the grace window', b.uploads.ok === false, b.uploads);
   ok('the reason is plain english', /subscription has ended/i.test(b.uploads.reason || ''), b.uploads);
@@ -321,6 +324,20 @@ async function webhook(type, object, opts = {}) {
   ok('checkout needs a session', anon.status === 401, anon.status);
   const anonPortal = await req('POST', '/api/billing/portal');
   ok('portal needs a session', anonPortal.status === 401, anonPortal.status);
+
+  section('refresh keeps owner billing details private');
+  const member = await req('POST', '/api/members', {
+    name: 'Billing privacy reader', email: 'reader.' + Date.now() + '@test.local',
+  }, tok);
+  const joined = await req('POST', '/api/join/' + member.body.joinUrl.split('/join/')[1], { password: 'pw123456' });
+  ok('a team member can sign in', !!joined.body.token, joined);
+  const reads = () => mock.state.calls.filter(c => c.method === 'GET' && c.path === '/v1/subscriptions').length;
+  const callsBefore = reads();
+  const memberRefresh = await req('POST', '/api/billing/refresh', {}, joined.body.token);
+  ok('a team member cannot refresh private billing', memberRefresh.status === 403, memberRefresh);
+  ok('the refusal contains no card details', !memberRefresh.body.card, memberRefresh.body);
+  ok('the refusal never lists Stripe subscriptions', reads() === callsBefore);
+  await req('DELETE', '/api/members/' + member.body.member.id, undefined, tok);
 
   console.log(`\n${pass}/${pass + fail} passed`);
   mock.server.close();

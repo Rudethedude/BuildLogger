@@ -44,6 +44,32 @@ const join = async (joinUrl, password) =>
   ok('...every other device is signed out', (await req('GET', '/api/me', undefined, a2)).status === 401);
   const tok = a1;
 
+  section('malformed sign-up inputs cannot stop the server');
+  for (const patch of [{ password: {} }, { password: 123456 }, { password: [] },
+                       { company: {} }, { name: {} }, { email: {} }, { name: ' ' }]) {
+    const malformed = await req('POST', '/api/signup', {
+      company: 'Invalid Co', name: 'Invalid', email: mail('invalid'), password: 'pw123456', ...patch,
+    });
+    ok('invalid sign-up input returns 400: ' + JSON.stringify(patch), malformed.status === 400, malformed);
+    ok('server still answers after invalid input', (await req('GET', '/api/ping')).status === 200);
+  }
+  for (const patch of [{ email: 'not-an-email' }, { password: 'x'.repeat(73) }]) {
+    const bad = await req('POST', '/api/signup', {
+      company: 'Invalid Co', name: 'Invalid', email: mail('invalid2'), password: 'pw123456', ...patch,
+    });
+    ok('sign-up refuses ' + Object.keys(patch)[0] + ' it cannot use', bad.status === 400, bad);
+  }
+  const padded = await req('POST', '/api/signup', { company: '  Trim Co  ', name: '  Trim  ', email: '  ' + mail('TRIM').toUpperCase() + '  ', password: 'pw123456' });
+  ok('sign-up trims name, company and email', padded.status === 200 && padded.body.user.name === 'Trim'
+     && padded.body.user.company === 'Trim Co' && padded.body.user.email === mail('TRIM').toLowerCase(), padded.body);
+  for (const password of [{}, 123456, ['pw123456'], null]) {
+    const login = await req('POST', '/api/login', { email: mail('TRIM').toLowerCase(), password });
+    ok('sign-in with a non-text password is refused, not a crash: ' + JSON.stringify(password), login.status === 401, login);
+  }
+  const cp = await req('POST', '/api/change-password', { currentPassword: {}, newPassword: 'pw654321' }, padded.body.token);
+  ok('change-password with a non-text current password is refused', cp.status === 401, cp);
+  ok('server still answers after every malformed sign-in', (await req('GET', '/api/ping')).status === 200);
+
   section('5, 6 · team members and subs are held to their role');
   const pm = await req('POST', '/api/members', { email: mail('pm'), name: 'PM' }, tok);
   const pmTok = await join(pm.body.joinUrl, 'pw123456');

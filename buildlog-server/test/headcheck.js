@@ -260,7 +260,7 @@ const tierAt = people => TIERS[TIERS.map(t => t.fee + t.rate * (people - 1))
 
   section('an invoice settles the baseline, so the notice goes quiet');
   await hook(BASE_PAID, 'invoice.paid',
-    { id: 'in_' + Date.now(), customer: customerId, status: 'paid' });
+    { id: 'in_' + Date.now(), customer: customerId, subscription: liveSub.id, status: 'paid' });
   ps = await seatsOf(BASE_PAID, p.token);
   ok('once the invoice is raised, nothing has joined since', ps.added === 0, ps);
   ok('and the baseline is the headcount it was raised on', ps.billedPeople === 12, ps);

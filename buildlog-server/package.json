@@ -15,6 +15,11 @@
     "test:r2": "node test/r2check.js",
     "test:migrate": "node test/migratecheck.js",
     "test:billing": "node test/billcheck.js",
+    "test:billing-guards": "node test/billingguardcheck.js",
+    "test:checkout": "node test/checkoutcheck.js",
+    "test:lifecycle": "node test/lifecyclecheck.js",
+    "test:backend": "node test/backendsuite.cjs",
+    "test:mail": "node test/mailcheck.js",
     "test:stripe": "node test/stripecheck.js",
     "test:seat-sync": "node test/seatsynccheck.js",
     "test:access": "node test/accesscheck.js",
@@ -36,6 +41,7 @@
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "express": "^4.22.3",
+    "nodemailer": "^10.6.8",
     "stripe": "^22.6.0"
   }
 }
