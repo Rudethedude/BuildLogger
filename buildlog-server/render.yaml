@@ -11,6 +11,21 @@
 #   3. Stripe dashboard → Webhooks → <URL>/api/stripe/webhook (events listed in
 #      README.md), and copy the signing secret into STRIPE_WEBHOOK_SECRET
 
+# Backups, the weekly restore drill and the watchdog run INSIDE this web
+# service (tools/start-operations.js, started by server.js). Do NOT add a
+# Render cron job or worker for them: those are separate runtimes and cannot
+# see this service's disk, so they would back up an empty directory.
+# See OPERATIONS.md → "Running on Render".
+#
+# Staging and production must not share anything stateful: give each its own
+# Render service, its own disk, its own private R2 bucket and its own
+# bucket-scoped R2 token. No public bucket access and no R2 CORS rule are
+# needed — every photo is served through this server.
+#
+# Before linking this Blueprint, decide on auto-deploy: for production, turn
+# it off in the dashboard (Settings → Auto-Deploy) so a bad commit on main
+# cannot deploy itself while you are rolling back.
+
 services:
   - type: web
     name: buildlogger
@@ -82,3 +97,13 @@ services:
         sync: false
       - key: SMTP_FROM
         sync: false
+
+      # Operations alerts (failed backup, failed restore drill, watchdog
+      # findings). Set at least one, then prove it: OPERATIONS.md → Render.
+      - key: NTFY_TOPIC
+        sync: false            # long random topic; treat it like a password
+      - key: ALERT_EMAIL
+        sync: false            # sent with SMTP_URL above
+      # In-process schedule (defaults shown; change only with a reason):
+      #   OPS_BACKUP_HOUR_UTC=9  OPS_RESTORE_HOUR_UTC=10  OPS_WATCHDOG_MINUTES=15
+      #   OPS_SCHEDULER=off disables it (e.g. on a throwaway preview service)

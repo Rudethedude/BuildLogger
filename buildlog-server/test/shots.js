@@ -1,14 +1,17 @@
 // shots.js — capture the surfaces Rudy will actually look at, in both themes.
 const { chromium } = require('playwright');
 const fs = require('fs');
-const OUT = '/home/claude/shots';
+const path = require('path');
+// SHOTS_DIR, or a fresh folder in the system temp dir (printed at the end).
+const OUT = process.env.SHOTS_DIR || fs.mkdtempSync(path.join(require('os').tmpdir(), 'buildlog-shots-'));
+const PAGE = require('url').pathToFileURL(path.join(__dirname, '..', 'public', 'index.html')).href;
 fs.mkdirSync(OUT, { recursive: true });
 
 (async () => {
   const browser = await chromium.launch();
   for (const mode of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
-    await page.goto('file:///home/claude/build/main.html');
+    await page.goto(PAGE);
     await page.waitForTimeout(1200);
     await page.evaluate(m => { appTheme = m; applyTheme(); }, mode);
     await page.waitForTimeout(300);
@@ -40,7 +43,7 @@ fs.mkdirSync(OUT, { recursive: true });
   }
   // Phone width, light mode — where the header cut-off complaints came from
   const m = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
-  await m.goto('file:///home/claude/build/main.html');
+  await m.goto(PAGE);
   await m.waitForTimeout(1200);
   await m.evaluate(() => { appTheme = 'light'; applyTheme(); });
   await m.evaluate(() => { fillDemo('sarah@ownerco.com', 'sarah'); doLogin(); });
@@ -49,5 +52,5 @@ fs.mkdirSync(OUT, { recursive: true });
   await m.close();
 
   await browser.close();
-  console.log(fs.readdirSync(OUT).join('\n'));
+  console.log(fs.readdirSync(OUT).map(f => path.join(OUT, f)).join('\n'));
 })().catch(e => { console.error(e); process.exit(1); });

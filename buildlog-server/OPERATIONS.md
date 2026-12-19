@@ -11,6 +11,7 @@ valuable thing in this document.
 
 ## Contents
 
+- [Running on Render](#running-on-render) ← start here if you host on Render
 - [The shape of it](#the-shape-of-it)
 - [Set-up day](#set-up-day)
 - [The weekly rhythm](#the-weekly-rhythm)
@@ -21,6 +22,178 @@ valuable thing in this document.
 - [Rotating keys and secrets](#rotating-keys-and-secrets)
 - [The yearly jobs](#the-yearly-jobs)
 - [What is deliberately not automated](#what-is-deliberately-not-automated)
+
+---
+
+## Running on Render
+
+The rest of this document was written for a self-managed box (systemd,
+Caddy). On Render most of it still applies, but four things are different and
+they are the ones that matter. **Everything here is configuration you apply in
+the Render dashboard; nothing in this repository changes Render by itself.**
+
+### 1. Backups run inside the web service
+
+A Render persistent disk belongs to exactly one service. Render cron jobs and
+background workers are separate runtimes with their own empty filesystems.
+They cannot see `/var/data`, so they cannot back it up. The backup, the weekly
+restore drill and the watchdog therefore run inside the web service, started
+by `tools/start-operations.js`:
+
+| Job | When (defaults) | Timeout | On failure |
+|---|---|---|---|
+| `backup` → R2 `backups/` | nightly, 09:00 UTC (`OPS_BACKUP_HOUR_UTC`); catches up at any hour if 6h overdue | 20 min | alert; retried hourly |
+| `restore-check` (boots a throwaway server on a temp copy) | weekly, 10:00 UTC, only once a backup exists | 15 min | **urgent** alert |
+| `watchdog` (reads `/api/health` over loopback) | every 15 min | 2 min | its findings are alerts |
+
+- Only one job runs at a time. A lock file (`/var/data/ops-job.lock`) also
+  keeps an old instance and a new one from both running a job during a deploy.
+- A job that runs past its timeout is killed, together with anything it
+  started.
+- The outcome of every job is saved in `/var/data/ops-schedule.json`: last
+  start, last success, last error, failures in a row, and any alerts not yet
+  delivered. A restart picks up where it left off.
+- Alerts are kept until a channel confirms delivery. If mail is down, they
+  are retried every minute and `/api/health` shows a `scheduler` warning.
+- Off-host means R2. Without the `R2_*` variables, `backup` fails and alerts
+  every hour. It does **not** fall back to a copy on the same disk.
+- The restore drill boots a second Node process for under a minute, using a
+  copy in `/tmp`. Your live data is never touched. Expect a short memory bump
+  on the instance at 10:00 UTC on drill day.
+
+Run any of them by hand from the **Render Shell**:
+
+```bash
+node tools/backup.js
+node tools/restore-check.js
+node tools/watchdog.js --test      # proves NTFY_TOPIC / ALERT_EMAIL reach you
+cat /var/data/ops-schedule.json    # what the scheduler last did
+```
+
+`OPS_SCHEDULER=off` turns scheduling off (e.g. on a preview service with no
+R2). It is on by default whenever `NODE_ENV=production`.
+
+### 2. Two external monitors, because warnings return 200
+
+`/api/health` returns **503 only for a real outage**. A stale backup, a failed
+restore drill, a filling disk or an undelivered alert is a *warning*: still
+HTTP 200, so Render does not restart a healthy service over it. A monitor that
+only looks at the status code will therefore **never** tell you backups have
+stopped. The body still says so, even without the token:
+
+| Body | Meaning |
+|---|---|
+| `"status":"up"` | all clear |
+| `"status":"degraded"` | maintenance due — a warning (backup, restore, disk, scheduler) |
+| `"status":"maintenance"` | the maintenance server is running (restore in progress) |
+| HTTP 503 `"status":"down"` | customers affected |
+
+In UptimeRobot (free) or Better Stack, set up both:
+
+1. **Availability:** HTTP(s) monitor on `https://<your domain>/api/health`,
+   1-minute interval, alerting on any status other than 200.
+2. **Warnings:** keyword monitor on the same URL, alerting when the keyword
+   `"status":"up"` is **missing**. Use a 15–60 minute interval. This one
+   still works when the server itself, and so its own watchdog, has stopped
+   scheduling. It is the dead-man's switch for the backups.
+
+For details, `https://<domain>/api/health?token=<HEALTH_TOKEN>` returns every
+check. The token is a secret: keep it out of monitor names, screenshots and
+logs.
+
+### 3. Rolling back code on Render (no data change)
+
+Code and data recover separately. Rolling back code never touches
+`/var/data`.
+
+1. Turn off Auto-Deploy (Settings) so main cannot redeploy over the rollback.
+2. **Check the old code can run on today's database first.** A newer release
+   may have added tables or columns that the old code cannot handle. On your
+   own machine, with the R2 read credentials for this environment in the
+   shell:
+   ```bash
+   git worktree add /tmp/known-good <known-good-commit>
+   (cd /tmp/known-good/buildlog-server && npm ci --omit=dev)
+   cd buildlog-server     # the current checkout
+   DATA_DIR=/tmp/rb node tools/restore-check.js --server /tmp/known-good/buildlog-server/server.js
+   ```
+   That downloads the newest backup, which has today's schema, and boots the
+   *old* code on a copy. "restores cleanly" means it is compatible. A failure
+   means **do not roll back that far**: fix forward, or pick a newer commit.
+3. Render dashboard → Events → the last good deploy → **Rollback**, or
+   Manual Deploy → *Deploy a specific commit*.
+4. Check `/api/health` returns 200 with `"status":"up"` or `"degraded"`,
+   sign in, open a job and load a photo.
+
+Render stops the old instance before starting the new one on a service with a
+disk, so expect about a minute of 502s. The apps queue changes and retry.
+
+### 4. Restoring data on Render (stops writers, preserves live data)
+
+Only when the live database is actually lost or damaged, and only with the
+owner's explicit go-ahead. It loses everything since the backup was taken.
+**Never run a restore while `node server.js` is running.**
+
+On Render the disk, and the Shell, only exist while the service is running,
+so "stop the writers" means running a different program for a while:
+
+1. Settings → **Start Command** → `node tools/maintenance-server.js` → save
+   and deploy. Render stops the real server first. The maintenance server
+   never opens the database, answers `/api/health` with 200 `maintenance`
+   (so the deploy completes), returns 503 to everything else, and holds
+   `/var/data/MAINTENANCE`.
+2. Render Shell — pick the backup and verify it in isolation:
+   ```bash
+   node -e "require('./lib/r2').makeR2({accountId:process.env.R2_ACCOUNT_ID,accessKeyId:process.env.R2_ACCESS_KEY_ID,secretAccessKey:process.env.R2_SECRET_ACCESS_KEY,bucket:process.env.R2_BUCKET}).list('backups/').then(k=>k.sort().forEach(x=>console.log(x)))"
+   node tools/restore-check.js --key backups/buildlog-<stamp>.db.gz --keep
+   ```
+3. Dry run, then apply:
+   ```bash
+   node tools/restore-apply.js --from /tmp/buildlog-restore-XXXX/buildlog.db
+   node tools/restore-apply.js --from /tmp/buildlog-restore-XXXX/buildlog.db --confirm
+   ```
+   It refuses unless the maintenance server holds the disk, and refuses a file
+   that fails `integrity_check` or lacks the server's tables. It **moves**
+   (never deletes) the current `buildlog.db`, `-wal` and `-shm` into
+   `/var/data/pre-restore-<time>/`, then puts the backup in place. To undo,
+   move those files back while still in maintenance.
+4. Start Command back to `node server.js` → deploy → check `/api/health`,
+   sign in, check a recent job and its photos.
+
+Photos live in R2 and are not part of this restore. Photos kept on the local
+disk (no R2) are **not** in the database backup, so don't run production that
+way.
+
+### 5. R2: separate staging and production
+
+- One **private** bucket per environment (e.g. `buildlogger-prod`,
+  `buildlogger-staging`). Never point staging at the production bucket: its
+  backup retention would prune production's backups.
+- One API token per environment, scoped to that bucket only, with Object Read
+  & Write (the server needs get/put/list/delete for photos, backups and
+  retention). No account-wide tokens.
+- No public access, no custom-domain bucket, and **no CORS policy**. The apps
+  never talk to R2 directly. Every photo goes through the server, which checks
+  the user's access.
+- Leave `R2_ENDPOINT` unset in both environments. It exists only for the local
+  test stand-in.
+
+### 6. Wiring (done in server.js)
+
+`server.js` calls `startOperations()` from `app.listen`, with an `alert` that
+sends through the server's own `deliverMail()` to `ALERT_EMAIL` (resolves only
+once the SMTP server accepted it, so an undelivered alert stays queued). The
+scheduler's check is part of `/api/health`, and on SIGTERM the server stops the
+scheduler (killing a running job's process group, releasing the job lock)
+before exiting. The scheduler is on when `NODE_ENV=production` or
+`OPS_SCHEDULER=on`; `OPS_SCHEDULER=off` turns it off. NTFY is added
+automatically when `NTFY_TOPIC` is set.
+
+`test/opsschedulecheck.js` covers the scheduler, the hook, the maintenance
+server and the guarded restore. `test/opswirecheck.js` boots the real server
+and proves the wiring: scheduler off by default, a failing scheduled backup
+emailed to `ALERT_EMAIL` through a local SMTP sink, the warning in
+`/api/health`, a refused alert kept queued, and a clean SIGTERM.
 
 ---
 
@@ -314,6 +487,9 @@ quiet hour anyway — crews work early.
 ---
 
 ## Rolling back
+
+On Render, use [Rolling back code on Render](#3-rolling-back-code-on-render-no-data-change)
+instead. On a self-managed box:
 
 ```bash
 sudo -u buildlogger git log --oneline -5

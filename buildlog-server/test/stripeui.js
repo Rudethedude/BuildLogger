@@ -8,7 +8,7 @@ const ok = (n, c, x) => { if (c) { pass++; console.log('  ✓ ' + n); }
   else { fail++; console.log('  ✗ ' + n + (x !== undefined ? '  → ' + String(JSON.stringify(x)).slice(0, 240) : '')); } };
 const section = t => console.log('\n--- ' + t + ' ---');
 
-const html = fs.readFileSync('/home/claude/build/main.html', 'utf8');
+const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
 
 // Every fetch the app makes during these tests, so assertions can inspect them.
 function makeDom(billingPayload, usagePayload, calls) {

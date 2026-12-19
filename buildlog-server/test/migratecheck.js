@@ -6,7 +6,8 @@
 //   still serve → running it again is a no-op → --delete-local clears the disk
 //   and the photos STILL serve.
 //
-// Needs the mock running standalone (PORT=4570 node test/r2mock.js), because
+// Needs the mock running standalone (PORT=4570 node test/r2mock.js; point MOCK
+// at it if elsewhere), because
 // the migration runs as its own process.
 'use strict';
 const fs = require('fs');
@@ -15,9 +16,13 @@ const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
 
 const MOCK = process.env.MOCK || 'http://localhost:4570';
-const DATA = process.env.MIG_DATA || '/tmp/claude-0/migdata';
-const PORT_DISK = 3811;
-const PORT_R2 = 3812;
+// MIG_DATA, or a fresh private folder in the system temp dir; removed after
+// a passing run. Ports may be moved so parallel runs do not collide.
+const OWN_DATA = !process.env.MIG_DATA;
+const DATA = process.env.MIG_DATA || fs.mkdtempSync(path.join(require('os').tmpdir(), 'blmig-'));
+const PORT_DISK = Number(process.env.MIG_PORT_DISK || 3811);
+const PORT_R2 = Number(process.env.MIG_PORT_R2 || 3812);
+let srv = null;   // the server this run started
 const SERVER = path.join(__dirname, '..', 'server.js');
 
 let pass = 0, fail = 0;
@@ -72,7 +77,7 @@ function migrate(args) {
 
   // ══ 1. A server with no R2: photos go to disk ══
   section('before: photos on local disk');
-  let srv = boot(PORT_DISK, { R2_ENDPOINT: '', R2_BUCKET: '', R2_ACCESS_KEY_ID: '', R2_SECRET_ACCESS_KEY: '' });
+  srv = boot(PORT_DISK, { R2_ENDPOINT: '', R2_BUCKET: '', R2_ACCESS_KEY_ID: '', R2_SECRET_ACCESS_KEY: '' });
   await waitUp(PORT_DISK);
 
   const email = 'mig' + Date.now() + '@test.local';
@@ -197,7 +202,14 @@ function migrate(args) {
   ok('the run still succeeds otherwise', /already in R2\s+6/.test(ghosted),
      ghosted.split('\n').filter(l => /already/.test(l)).join(' '));
 
-  srv.kill();
+  await new Promise(resolve => { srv.once('exit', resolve); srv.kill(); });
   console.log(`\n${pass}/${pass + fail} passed`);
+  if (OWN_DATA && !fail) fs.rmSync(DATA, { recursive: true, force: true });
+  else console.log('migration data kept for inspection: ' + DATA);
   process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(1); });
+})().catch(e => {
+  console.error(e);
+  if (srv && srv.exitCode === null) srv.kill('SIGKILL');
+  console.log('migration data kept for inspection: ' + DATA);
+  process.exit(1);
+});

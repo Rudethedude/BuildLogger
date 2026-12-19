@@ -24,10 +24,10 @@ Anyone in Share & Access can be emailed a link that opens a phone-friendly
 upload page — no account, no app install. Photos land on the server and the
 app pulls them into the right phase every 20 seconds while you're signed in.
 
-Email sending is optional:
+Email sending is optional (nodemailer is a regular dependency, installed by
+`npm install`):
 
 ```bash
-npm install nodemailer                     # only needed if you want emails sent
 SMTP_URL='smtps://user:pass@smtp.host:465' \
 SMTP_FROM='BuildLogger <no-reply@yourco.com>' \
 PUBLIC_URL='https://buildlog.yourco.com' \
@@ -35,7 +35,14 @@ node server.js
 ```
 
 Without `SMTP_URL` nothing is emailed and the app hands you the link to send
-yourself — the link works either way. Set `PUBLIC_URL` whenever the server sits
+yourself — the link works either way. With `SMTP_URL` set the server checks the
+SMTP server at boot (`Invite email → SMTP verified` or `SMTP NOT WORKING`), and
+`/api/health` carries a `mail` check: `ok` when unconfigured or working, `warn`
+(health `degraded`, never `down`) when the SMTP server cannot be reached,
+rejects the login, or refuses a message. An invite only reports `emailed: true`
+once the SMTP server has accepted it; the SMTP password is never shown in
+health or logs. `npm run test:mail` exercises all of this against a local
+SMTP sink. Set `PUBLIC_URL` whenever the server sits
 behind a proxy or tunnel, so invite links point somewhere a phone can reach.
 Links expire (7/30/90 days) and can be revoked from `/api/invites/:id/revoke`.
 
@@ -152,36 +159,44 @@ actually changed.
 ## Billing (Stripe)
 
 Billing is off until it's configured. With no keys set, the server behaves
-exactly as it did before Stripe existed: plans can be picked in the app, the
+as a local installation: the tier follows team headcount, the
 card form records a brand/last4 summary for your own books, and nothing is
 charged. That's the mode to run in on a LAN or while self-hosting.
 
 ### Turning it on
 
-1. **Create four recurring prices** in the Stripe dashboard (Products → Add):
+1. **Create seven recurring prices** in the Stripe test dashboard (Products → Add):
 
    | Product | Price | Billing | Notes |
    |---|---|---|---|
-   | BuildLogger Solo | $19 | monthly | 50 GB included |
-   | BuildLogger Crew | $49 | monthly | 250 GB included |
-   | BuildLogger Company | $99 | monthly | 1 TB included |
+   | Crew service fee | $29 | monthly | `STRIPE_PRICE_FEE_CREW` |
+   | Crew additional person | $15 | monthly | `STRIPE_PRICE_SEAT_CREW` |
+   | Company service fee | $56 | monthly | `STRIPE_PRICE_FEE_COMPANY` |
+   | Company additional person | $12 | monthly | `STRIPE_PRICE_SEAT_COMPANY` |
+   | Enterprise service fee | $128 | monthly | `STRIPE_PRICE_FEE_ENTERPRISE` |
+   | Enterprise additional person | $9 | monthly | `STRIPE_PRICE_SEAT_ENTERPRISE` |
    | Extra Storage | $5 | monthly | **quantity = number of 100 GB blocks** |
 
-   The storage price must allow a quantity. Buying 3 blocks means one
+   Per-person prices use quantity = headcount minus one; the service fee
+   always has quantity one. The storage price must allow a quantity. Buying 3 blocks means one
    subscription item at quantity 3, not three items.
 
 2. **Set the environment** (see `.env.example`): `STRIPE_SECRET_KEY`,
-   `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, the four price IDs, and
-   `PUBLIC_URL`. Missing any of them leaves billing off, and the boot banner
-   names what's missing.
+   `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, the seven price IDs, and
+   `PUBLIC_URL`. Keep keys and prices in the same test account. A missing
+   secret key, webhook secret or required price leaves billing off; the boot
+   banner names missing settings. Set `PUBLIC_URL` to the actual HTTPS address
+   before testing hosted checkout returns and invitation links.
 
 3. **Point a webhook** at `https://your-server.com/api/stripe/webhook` and
    subscribe it to:
-   `checkout.session.completed`, `customer.subscription.created`,
-   `customer.subscription.updated`, `customer.subscription.deleted`,
-   `invoice.paid`, `invoice.payment_failed`, `payment_method.attached`,
-   `payment_method.detached`.
-   Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
+   `checkout.session.completed`, `checkout.session.expired`,
+   `customer.subscription.created`, `customer.subscription.updated`,
+   `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`,
+   `payment_method.attached`, `payment_method.detached`.
+   Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Billing stays off
+   (and checkout refuses) until it is set, because without it no payment
+   could ever reach the account.
 
    Locally: `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
 
@@ -191,12 +206,36 @@ charged. That's the mode to run in on a LAN or while self-hosting.
 
 ### How money and storage line up
 
-A customer has one subscription holding a plan item plus, optionally, a storage
-item whose quantity is the number of 100 GB blocks. Changing plan or storage
+A customer should have one subscription holding a service-fee item, a per-person
+item for everyone after the first, and optionally a storage item whose quantity
+is the number of 100 GB blocks. Changing team headcount or storage
 rewrites those items with `proration_behavior: create_prorations`, so Stripe
 handles the mid-cycle maths. The account's quota is
 `plan allowance + blocks × 100 GB`, recomputed from whatever the subscription
 says every time a webhook lands.
+
+### Order, retries and duplicate checkouts
+
+Stripe delivers webhooks late, more than once and in any order, so no event's
+own copy of a subscription is trusted. Each handler reads the subscription back
+from Stripe and applies it only if it is the account's current subscription (or
+a live one replacing a subscription that has ended). A late `invoice.paid` for a
+cancelled subscription therefore changes nothing, and events for an old
+subscription never overwrite its replacement. Billing work for one account —
+webhooks, checkout, seat changes, cancel/resume, refresh — runs one step at a
+time. A handler that fails answers 500 and forgets the event id, so Stripe's
+retry is processed rather than dropped.
+
+Each account has at most one payable Checkout page, recorded in
+`checkout_attempts`. Pressing checkout again, in another tab or after a restart,
+returns the same page while the basket is unchanged; a changed basket closes
+the old page (`checkout.sessions.expire`) before opening a new one; a page paid
+before its webhook arrives is recognised from Stripe instead of being sold
+again. Customer and session creates carry idempotency keys, and the attempt is
+written before Stripe is called, so a request whose answer was lost is replayed
+and returns the same session. Pages expire after 23 hours. The coordination
+assumes one server process owns the SQLite database, which is how this server
+is deployed.
 
 ### Card data
 

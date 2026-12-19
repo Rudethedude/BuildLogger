@@ -195,7 +195,7 @@ const tierAt = people => TIERS[TIERS.map(t => t.fee + t.rate * (people - 1))
      cfg.subsFrom === 26, cfg);
 
   section('the money: the subscription carries the headcount');
-  await mock.listen(4242);
+  await mock.listen(Number(process.env.STRIPE_MOCK_PORT || 4242));   // the server's STRIPE_API_BASE port
   const p = await account(BASE_PAID, 'paid');
   await crewPhone(BASE_PAID, p.token, p.email, 'Phone One');
   await crewPhone(BASE_PAID, p.token, p.email, 'Phone Two');
@@ -260,7 +260,7 @@ const tierAt = people => TIERS[TIERS.map(t => t.fee + t.rate * (people - 1))
 
   section('an invoice settles the baseline, so the notice goes quiet');
   await hook(BASE_PAID, 'invoice.paid',
-    { id: 'in_' + Date.now(), customer: customerId, status: 'paid' });
+    { id: 'in_' + Date.now(), customer: customerId, subscription: liveSub.id, status: 'paid' });
   ps = await seatsOf(BASE_PAID, p.token);
   ok('once the invoice is raised, nothing has joined since', ps.added === 0, ps);
   ok('and the baseline is the headcount it was raised on', ps.billedPeople === 12, ps);

@@ -29,7 +29,12 @@ const { DatabaseSync } = require('node:sqlite');
 const MOCK_PORT = Number(process.env.OPS_MOCK_PORT || 4573);
 const MOCK = 'http://localhost:' + MOCK_PORT;
 const PORT = Number(process.env.OPS_PORT || 3821);
-const DATA = process.env.OPS_DATA || '/tmp/claude-0/opsdata';
+// Scratch files (peek/wrong DB copies) always go in a fresh private folder in
+// the system temp dir (never a fixed path two runs could share). DATA is
+// OPS_DATA, or a folder inside that scratch dir. Both removed after a pass.
+const OWN_DATA = !process.env.OPS_DATA;
+const SCRATCH = fs.mkdtempSync(path.join(require('os').tmpdir(), 'buildlog-opscheck-'));
+const DATA = process.env.OPS_DATA || path.join(SCRATCH, 'opsdata');
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
 
@@ -60,6 +65,7 @@ function run(tool, args, extra) {
 }
 
 let srv = null;
+let mock = null;   // the R2 mock this run started — the only one it may stop
 function boot(extra) {
   srv = spawn(process.execPath, [SERVER], {
     env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, ...R2ENV, ...extra },
@@ -95,7 +101,7 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   fs.rmSync(DATA, { recursive: true, force: true });
   fs.mkdirSync(DATA, { recursive: true });
 
-  const mock = spawn(process.execPath, [path.join(__dirname, 'r2mock.js')], {
+  mock = spawn(process.execPath, [path.join(__dirname, 'r2mock.js')], {
     env: { ...process.env, PORT: String(MOCK_PORT) }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   mock.stdout.on('data', () => {}); mock.stderr.on('data', () => {});
@@ -163,8 +169,8 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   const restored = zlib.gunzipSync(stored);
   ok('it gunzips to the recorded size', restored.length === state().lastBytes,
      { got: restored.length, want: state().lastBytes });
-  fs.writeFileSync('/tmp/claude-0/ops-peek.db', restored);
-  const peek = new DatabaseSync('/tmp/claude-0/ops-peek.db', { readOnly: true });
+  fs.writeFileSync(path.join(SCRATCH, 'ops-peek.db'), restored);
+  const peek = new DatabaseSync(path.join(SCRATCH, 'ops-peek.db'), { readOnly: true });
   const acc = peek.prepare('SELECT email FROM accounts WHERE email=?').get(email);
   ok('and the account really is inside it', acc && acc.email === email, acc);
   peek.close();
@@ -211,7 +217,7 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   await r2.del(truncKey);
 
   section('restore check: a valid gzip that is not our database must FAIL');
-  const wrongDb = '/tmp/claude-0/ops-wrong.db';
+  const wrongDb = path.join(SCRATCH, 'ops-wrong.db');
   fs.rmSync(wrongDb, { force: true });
   const w = new DatabaseSync(wrongDb); w.exec('CREATE TABLE something_else (x)'); w.close();
   const wrongKey = 'backups/buildlog-2030-01-02T0300Z.db.gz';
@@ -322,11 +328,21 @@ const state = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'b
   ok('and says what to run', /systemctl status buildlogger/.test(down.out), down.out.slice(-200));
 
   console.log(`\n${pass}/${pass + fail} passed`);
-  mock.kill('SIGKILL');
+  await stopOwned();
+  if (OWN_DATA && !fail) fs.rmSync(DATA, { recursive: true, force: true });
+  if (!fail) fs.rmSync(SCRATCH, { recursive: true, force: true });
+  else console.log('ops data kept for inspection: ' + DATA);
   process.exit(fail ? 1 : 0);
-})().catch(e => {
+})().catch(async e => {
   console.error(e);
-  if (srv) srv.kill('SIGKILL');
-  try { require('child_process').execSync('pkill -f r2mock.js'); } catch (x) {}
+  await stopOwned();
+  console.log('ops data kept for inspection: ' + DATA);
   process.exit(1);
 });
+
+// Stop only the children this run spawned (by handle, never by name: a shared
+// host may be running someone else's r2mock.js), and wait for them to exit.
+async function stopOwned() {
+  await Promise.all([srv, mock].filter(c => c && c.exitCode === null && c.signalCode === null).map(c =>
+    new Promise(resolve => { c.once('exit', resolve); c.kill('SIGKILL'); })));
+}

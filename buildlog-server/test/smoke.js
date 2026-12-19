@@ -10,7 +10,7 @@ const ok = (n, c, x) => { if (c) { pass++; console.log('  ✓ ' + n); }
 const section = t => console.log('\n--- ' + t + ' ---');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-const html = fs.readFileSync('/home/claude/build/main.html', 'utf8');
+const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
 const errors = [];
 
 (async () => {

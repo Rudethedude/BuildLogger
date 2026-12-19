@@ -28,6 +28,10 @@
      node tools/restore-check.js --key K     check one specific object
      node tools/restore-check.js --keep      leave the restored copy in place
      node tools/restore-check.js --quiet     only print on failure (for cron)
+     node tools/restore-check.js --server /path/to/other/buildlog-server/server.js
+                                             boot a DIFFERENT code version against the
+                                             restored copy — the schema-compatibility
+                                             check to run before rolling code back
 
    Exits non-zero if the backup is not restorable.
    =========================================================================== */
@@ -51,7 +55,10 @@ const DATA_DIR = process.env.DATA_DIR
   : path.join(__dirname, '..', 'data');
 const STATE_FILE = path.join(DATA_DIR, 'backup-state.json');
 const LOCAL_DIR  = path.join(DATA_DIR, 'backups');
-const SERVER     = path.join(__dirname, '..', 'server.js');
+const SERVER     = (() => {
+  const i = argv.indexOf('--server');
+  return i >= 0 && argv[i + 1] ? path.resolve(argv[i + 1]) : path.join(__dirname, '..', 'server.js');
+})();
 const PREFIX     = 'backups/';
 
 const say  = (...a) => { if (!QUIET) console.log(...a); };
@@ -85,8 +92,14 @@ const REQUIRED_TABLES = ['accounts', 'states', 'sessions', 'blobs', 'invites', '
 // rather than leaving the last successful one in place — a stale key here
 // would have you re-checking the wrong backup at the worst possible moment.
 let underTest = null;
+// Cleaned up by fail() as well as on success: process.exit skips `finally`,
+// and a weekly drill that leaks a database copy into /tmp each time it fails
+// eventually fills the disk it is meant to protect.
+let workDir = null, bootChild = null;
 
 function fail(step, message, extra) {
+  if (bootChild) { try { bootChild.kill('SIGKILL'); } catch (e) {} }
+  if (workDir && !KEEP) { try { fs.rmSync(workDir, { recursive: true, force: true }); } catch (e) {} }
   warn('\n  ✗ ' + step + ': ' + message);
   if (extra) warn('    ' + extra);
   warn('\n  THIS BACKUP IS NOT RESTORABLE. Do not wait for the next scheduled run —');
@@ -145,6 +158,7 @@ async function main() {
   const { key, buf } = await newestBackup();
   underTest = key;
   say(`  backup     ${key}`);
+  if (SERVER !== path.join(__dirname, '..', 'server.js')) say(`  code       ${SERVER}`);
   say(`  downloaded ${human(buf.length)}`);
 
   // 2 ── decompress. gunzipSync verifies the CRC32 and length trailer, so a
@@ -154,7 +168,7 @@ async function main() {
   catch (e) { fail('decompress', 'the backup is not readable gzip — it is corrupt or truncated', e.message); }
   say(`  decompressed ${human(raw.length)}`);
 
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'buildlog-restore-'));
+  const work = workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buildlog-restore-'));
   const dbFile = path.join(work, 'buildlog.db');
   fs.writeFileSync(dbFile, raw);
 
@@ -214,9 +228,13 @@ async function main() {
         // a throwaway process.
         STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', SMTP_URL: '',
         R2_ACCESS_KEY_ID: '', R2_SECRET_ACCESS_KEY: '', R2_BUCKET: '', R2_ENDPOINT: '', R2_ACCOUNT_ID: '',
+        // The throwaway server must never start its own scheduled backups,
+        // drills or alerts — that would recurse, and could page about a copy.
+        OPS_SCHEDULER: 'off', NTFY_TOPIC: '', ALERT_EMAIL: '',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    bootChild = child;
     let stderr = '';
     child.stdout.on('data', () => {});
     child.stderr.on('data', d => { stderr += d.toString().slice(0, 2000); });

@@ -45,6 +45,19 @@ async function req(method, p, body, token, headers = {}) {
   const tok = su.body.token;
   ok('account created', su.status === 200 && !!tok, su.body);
 
+  section('both native apps can preflight raw video uploads');
+  for (const origin of ['capacitor://localhost', 'https://localhost']) {
+    const preflight = await req('OPTIONS', '/api/blob/native-preflight/raw', undefined, undefined, {
+      Origin: origin, 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization,content-type,x-blob-mime',
+    });
+    ok(origin + ' preflight succeeds', preflight.status === 204, preflight.status);
+    ok(origin + ' receives its allowed origin', preflight.headers.get('access-control-allow-origin') === origin);
+    const allowed = (preflight.headers.get('access-control-allow-headers') || '').toLowerCase().split(/,\s*/);
+    ok(origin + ' permits every video request header',
+      ['authorization', 'content-type', 'x-blob-mime'].every(h => allowed.includes(h)), allowed);
+  }
+
   // A stand-in for an MP4: the bytes never get decoded, only stored and sliced.
   const CLIP = crypto.randomBytes(3 * 1024 * 1024 + 517);
   const clipId = hashOf(CLIP);

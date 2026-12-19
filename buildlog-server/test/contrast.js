@@ -2,8 +2,8 @@
 // real background behind it (through transparent ancestors), and reports every
 // pair below WCAG 2.2 AA. Runs in a real Chromium, so var() and alpha blending
 // are resolved the way a customer's browser resolves them.
-const { chromium } = require('/home/claude/.npm-global/lib/node_modules/playwright');
-const FILE = 'file:///home/claude/build/main.html';
+const { chromium } = require('playwright');   // resolved from node_modules / NODE_PATH, never a machine path
+const FILE = require('url').pathToFileURL(require('path').join(__dirname, '..', 'public', 'index.html')).href;
 const MODE = process.argv[2] || 'light';
 
 const AUDIT = `(() => {

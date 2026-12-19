@@ -6,14 +6,15 @@ const path = require('path'), fs = require('fs'), os = require('os');
 const { spawn } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const mock = require('./stripemock');
-const PORT = 3121, BASE = 'http://localhost:' + PORT;
+const PORT = Number(process.env.SEATCFG_PORT || 3121), BASE = 'http://localhost:' + PORT;
+const MOCK_PORT = Number(process.env.STRIPE_MOCK_PORT || 4242);
 let pass = 0, fail = 0;
 const ok = (n, c, x) => { if (c) { pass++; console.log('  ✓ ' + n); }
   else { fail++; console.log('  ✗ ' + n + (x !== undefined ? '  → ' + JSON.stringify(x).slice(0, 300) : '')); } };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const STRIPE_ENV = {
   STRIPE_SECRET_KEY: 'sk_test_mock', STRIPE_PUBLISHABLE_KEY: 'pk_test_buildlogger',
-  STRIPE_WEBHOOK_SECRET: 'whsec_test_secret_for_buildlogger', STRIPE_API_BASE: 'http://localhost:4242',
+  STRIPE_WEBHOOK_SECRET: 'whsec_test_secret_for_buildlogger', STRIPE_API_BASE: 'http://localhost:' + MOCK_PORT,
   STRIPE_PRICE_FEE_CREW: 'price_fee_crew', STRIPE_PRICE_SEAT_CREW: 'price_seat_crew',
   STRIPE_PRICE_FEE_COMPANY: 'price_fee_co', STRIPE_PRICE_SEAT_COMPANY: 'price_seat_co',
   STRIPE_PRICE_FEE_ENTERPRISE: 'price_fee_ent', STRIPE_PRICE_SEAT_ENTERPRISE: 'price_seat_ent',
@@ -43,7 +44,7 @@ const owed = () => {
 };
 
 (async () => {
-  await mock.listen(4242);
+  await mock.listen(MOCK_PORT);
   const sub = mock.makeSub('cus_cfg', [{ price: 'price_fee_crew', quantity: 1 }, { price: 'price_storage', quantity: 1 }], { id: 'sub_cfg_test' });
   mock.state.subs[sub.id] = sub;
   const seats = () => sub.items.data.filter(i => /^price_seat_/.test(i.price.id)).reduce((n, i) => n + Number(i.quantity), 0);
