@@ -109,12 +109,37 @@ const hashOf = b => crypto.createHash('sha256').update(b).digest('hex').slice(0,
     projects: [{ id: 'p1', name: 'Job', phases: [{ id: 'ph1', name: 'Foundation',
       photos: [{ name: 'a.jpg', blobId: id1 }] }] }],
   }, tok);
+  mock.failOnce('DELETE', 503);
+  const failedSweep = await req('POST', '/api/blobs/sweep', undefined, tok);
+  ok('a failed R2 deletion reports a retryable failure', failedSweep.status === 502, failedSweep);
+  ok('the failed object remains in R2', mock.objects.has(`blobs/${accountId}/${id2}`));
+  const afterFailure = await req('GET', '/api/blobs', undefined, tok);
+  ok('its metadata stays available for the next sweep', afterFailure.body.ids.includes(id2), afterFailure.body);
   const sweep = await req('POST', '/api/blobs/sweep', undefined, tok);
   ok('sweep removed the unreferenced photo', sweep.status === 200 && sweep.body.removed === 1, sweep.body);
   ok('its object is gone from the bucket', !mock.objects.has(`blobs/${accountId}/${id2}`),
      [...mock.objects.keys()]);
   ok('the referenced photo is still there', mock.objects.has(key));
   ok('space was freed', sweep.body.freed === photo2.length, sweep.body.freed);
+
+  section('one failed deletion does not stop the rest of a sweep');
+  const extra = [crypto.randomBytes(2048), crypto.randomBytes(3072)];
+  const extraIds = extra.map(hashOf);
+  for (let i = 0; i < extra.length; i++) {
+    const up = await req('POST', '/api/blob', { id: extraIds[i], mime: 'image/jpeg', data: extra[i].toString('base64') }, tok);
+    ok('unreferenced photo ' + (i + 1) + ' stored', up.status === 200, up.body);
+  }
+  mock.failOnce('DELETE', 503);
+  const partial = await req('POST', '/api/blobs/sweep', undefined, tok);
+  ok('a sweep with one failure is reported as retryable', partial.status === 502 && partial.body.retryable === true, partial);
+  ok('and says how far it got', partial.body.removed === 1 && partial.body.failed === 1, partial.body);
+  const leftKeys = extraIds.filter(id => mock.objects.has(`blobs/${accountId}/${id}`));
+  ok('exactly one object is still in the bucket', leftKeys.length === 1, leftKeys);
+  const leftRows = (await req('GET', '/api/blobs', undefined, tok)).body.ids.filter(id => extraIds.includes(id));
+  ok('and exactly that one still has its row', leftRows.length === 1 && leftRows[0] === leftKeys[0], { leftRows, leftKeys });
+  const finish = await req('POST', '/api/blobs/sweep', undefined, tok);
+  ok('the next sweep finishes the job', finish.status === 200 && finish.body.removed === 1 && finish.body.failed === 0, finish.body);
+  ok('nothing of either is left in the bucket', extraIds.every(id => !mock.objects.has(`blobs/${accountId}/${id}`)));
 
   section('a missing object reads as 404, not a crash');
   mock.objects.delete(key);              // gone behind the server's back

@@ -2374,15 +2374,29 @@ app.post('/api/blobs/sweep', auth, fullOnly, canWrite, async (req, res) => {
   const keep = blobIdsStillNeeded(req.account.id, state);
   const cutoff = new Date(Date.now() - SWEEP_GRACE_DAYS * 86400000).toISOString();
   const rows = db.prepare(`SELECT id, bytes, created_at FROM blobs WHERE account_id=?`).all(req.account.id);
-  let removed = 0, freed = 0;
+  let removed = 0, freed = 0, failed = 0;
   for (const b of rows) {
     if (keep.has(b.id) || !(b.created_at < cutoff)) continue;
-    await blobStore.del(req.account.id, b.id);
+    try {
+      await blobStore.del(req.account.id, b.id);
+    } catch (e) {
+      // Its row stays, so the next sweep tries this file again. Dropping the
+      // row after a failed remote delete would strand a private object in the
+      // bucket with nothing left pointing at it. The rest of the sweep still
+      // runs: one stuck file does not hold up the others.
+      console.error('Blob cleanup failed for account', req.account.id, '-', e.message);
+      failed++;
+      continue;
+    }
     db.prepare(`DELETE FROM blobs WHERE account_id=? AND id=?`).run(req.account.id, b.id);
     removed++; freed += b.bytes || 0;
   }
   if (removed) db.prepare(`UPDATE accounts SET quota_notified=0 WHERE id=?`).run(req.account.id);
-  res.json({ ok: true, removed, freed, ...quotaState(req.account.id) });
+  if (failed) {
+    return res.status(502).json({ ok: false, retryable: true, error: 'Some stored files could not be removed — try again shortly',
+                                  removed, freed, failed, ...quotaState(req.account.id) });
+  }
+  res.json({ ok: true, removed, freed, failed: 0, ...quotaState(req.account.id) });
 });
 
 // ── Photo storage ────────────────────────────────────────────────────────────
@@ -2453,8 +2467,9 @@ const blobStore = {
 
   // Removes from both, because a half-migrated account can hold either.
   async del(accountId, id) {
-    if (r2) { try { await r2.del(blobKey(accountId, id)); } catch (e) { /* best effort */ } }
-    try { fs.unlinkSync(blobPath(accountId, id)); } catch (e) {}
+    if (r2) await r2.del(blobKey(accountId, id));
+    try { fs.unlinkSync(blobPath(accountId, id)); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
   },
 
   // Removes every file of an account, then checks: true only when nothing of
