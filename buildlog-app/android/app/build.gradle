@@ -1,5 +1,36 @@
 apply plugin: 'com.android.application'
 
+// Release version and signing come from the owner, never from this repository.
+// Version: -Pbuildlog.versionCode=2 -Pbuildlog.versionName=1.1 (or the same keys in
+// ~/.gradle/gradle.properties). Signing: a properties file outside git, given by
+// BUILDLOG_KEYSTORE_PROPERTIES or android/keystore.properties (ignored by git), with
+// storeFile, storePassword, keyAlias, keyPassword. Each can also come from the
+// environment as BUILDLOG_STORE_FILE, BUILDLOG_STORE_PASSWORD, BUILDLOG_KEY_ALIAS,
+// BUILDLOG_KEY_PASSWORD. See android/RELEASE.md.
+def buildlogVersionCode = (project.findProperty('buildlog.versionCode') ?: '1').toString()
+def buildlogVersionName = (project.findProperty('buildlog.versionName') ?: '1.0').toString()
+if (!(buildlogVersionCode ==~ /[1-9][0-9]{0,9}/) || buildlogVersionCode.toLong() > 2100000000L) {
+    throw new GradleException("buildlog.versionCode must be a whole number from 1 to 2100000000, got '${buildlogVersionCode}'")
+}
+def releaseSigning = [:]
+def signingPropsPath = System.getenv('BUILDLOG_KEYSTORE_PROPERTIES') ?: rootProject.file('keystore.properties').path
+def signingPropsFile = file(signingPropsPath)
+if (signingPropsFile.exists()) {
+    def props = new Properties()
+    signingPropsFile.withInputStream { props.load(it) }
+    ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].each { k -> if (props[k]) releaseSigning[k] = props[k].toString() }
+    if (releaseSigning.storeFile) {
+        // A relative storeFile is relative to the properties file.
+        def sf = new File(releaseSigning.storeFile)
+        releaseSigning.storeFile = (sf.absolute ? sf : new File(signingPropsFile.parentFile, releaseSigning.storeFile)).path
+    }
+}
+[storeFile: 'BUILDLOG_STORE_FILE', storePassword: 'BUILDLOG_STORE_PASSWORD',
+ keyAlias: 'BUILDLOG_KEY_ALIAS', keyPassword: 'BUILDLOG_KEY_PASSWORD'].each { k, env ->
+    if (System.getenv(env)) releaseSigning[k] = System.getenv(env)
+}
+def hasReleaseSigning = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].every { releaseSigning[it] }
+
 android {
     namespace = "com.buildlog.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +38,8 @@ android {
         applicationId "com.buildlog.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode buildlogVersionCode.toInteger()
+        versionName buildlogVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +47,19 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hasReleaseSigning) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -65,6 +107,16 @@ tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
         if (!url.startsWith('https://')) {
             throw new GradleException("Release build refused: BUILDLOG_SERVER_URL is empty or not https in the app's page. " +
                 "Set it in buildlog-server/public/index.html, run node tools/sync.js --release and npx cap sync, then build again.")
+        }
+        // An unsigned or debug-signed release cannot go to the Play Store and is
+        // easy to mistake for a real one. -Pbuildlog.allowUnsignedRelease=true
+        // allows it on purpose (for example to inspect the build).
+        if (!hasReleaseSigning && project.findProperty('buildlog.allowUnsignedRelease') != 'true') {
+            throw new GradleException("Release build refused: no release signing key. Provide storeFile, storePassword, " +
+                "keyAlias and keyPassword as described in android/RELEASE.md, then build again.")
+        }
+        if (hasReleaseSigning && !file(releaseSigning.storeFile).exists()) {
+            throw new GradleException("Release build refused: the signing key file in your signing settings does not exist.")
         }
     }
 }
