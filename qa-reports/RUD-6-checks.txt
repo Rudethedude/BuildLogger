@@ -1,0 +1,438 @@
+Baseline e3f39aa; Node 26.14.0; 2026-12-18
+
+=== seatcheck ===
+
+--- an account starts with one seat in use — the owner ---
+  ✓ signup 200
+  ✓ one is used, by the owner
+  ✓ and it costs the base price, with nothing on the seat line
+  ✓ there is no allowance to have left over — every person is billed
+  ✓ and it is one count — office and field crew all have their own sign-in
+  ✓ and the owner is told they are the owner
+  ✓ the team list starts empty
+  ✓ and names the owner
+
+--- inviting someone takes a seat ---
+  ✓ invite 200
+  ✓ it comes back pending, with no password yet
+  ✓ a link to pass on
+  ✓ the seat count moved, and so did the bill
+  ✓ the same address twice is refused
+  ✓ the owner's own address is refused
+  ✓ a bad address is refused
+
+--- accepting the invitation ---
+  ✓ the link says which company it is for
+  ✓ and which address it is for
+  ✓ a short password is refused
+  ✓ joining 200
+  ✓ it hands back a session
+  ✓ the member is in the owner's company
+  ✓ and is marked as a member, not the owner
+  ✓ the link cannot be used twice
+
+--- the member can sign in on their own address ---
+  ✓ login 200
+  ✓ and lands in the same company
+  ✓ a wrong password is refused
+
+--- what a member may and may not do ---
+  ✓ they read the account's work
+  ✓ and can write to it
+  ✓ they cannot see the team list
+  ✓ they cannot invite anyone
+  ✓ they cannot touch billing at all
+  ✓ and the dead seats endpoint still turns them away before it explains itself
+  ✓ they cannot cancel the subscription
+  ✓ they can see the plan they are on
+  ✓ and are told they are not the owner
+  ✓ their password change touches their own login, not the owner's
+  ✓ ...the owner's password still works
+  ✓ ...and the member's new one does too
+
+--- field crew join the team like anyone else ---
+  ✓ a field hand is added
+  ✓ and takes a seat
+  ✓ a second one is a second seat
+  ✓ ...and counts
+
+--- there is no number to run out of ---
+  ✓ seat for b
+  ✓ seat for c
+  ✓ seat for d
+  ✓ seat for e
+  ✓ seat for f
+  ✓ seat for g
+  ✓ ten people
+  ✓ and the tenth was still $15 — the bracket runs to ten
+  ✓ the eleventh office person goes in like the rest
+  ✓ nothing is said about seats, because there is nothing to say
+  ✓ and the eleventh is priced at the next bracket down
+  ✓ the app is told what the next one costs, not whether it fits
+
+--- the old crew-code sign-in is gone ---
+  ✓ crew-code sign-in is not offered any more
+  ✓ nor is the crew code
+  ✓ the count did not move
+  ✓ nothing about uploading changed
+
+--- taking someone off takes them off the bill ---
+  ✓ removing 200
+  ✓ and the bill came down by one person at this bracket
+
+--- seats are not a thing to buy any more ---
+  ✓ the old endpoint refuses
+  ✓ and says why in words the app can show
+  ✓ while handing back the live numbers so the app can redraw
+  ✓ and the next office person goes in regardless
+
+--- there is no plan to choose either ---
+  ✓ naming one is refused
+  ✓ and the refusal explains that the tier follows the headcount
+  ✓ naming the tier it is actually on is a no-op, not an error
+
+--- removing someone frees the seat ---
+  ✓ the team list shows every seat but the owner's
+  ✓ with the one who accepted no longer pending
+  ✓ switching someone off 200
+  ✓ gives the seat back
+  ✓ and their session stops working
+  ✓ deleting 200
+  ✓ the list is shorter
+
+--- sub accounts come in at a headcount, not at a plan ---
+  ✓ refused at this size
+  ✓ and names the headcount it needs, since there is no plan to point at
+  ✓ while still naming the thing they can use today
+  ✓ twenty-six people on the account
+  ✓ which is the top band
+  ✓ it has no cap — the band is a label, not a limit
+  ✓ and sub accounts are open
+  ✓ a sub account goes in at this size
+  ✓ and does not take a seat
+  ✓ the sub can sign in
+
+--- what the sub account can actually reach ---
+  ✓ they get a state
+  ✓ only the project they were given
+  ✓ the other job is not in the payload at all
+  ✓ nor the contact book
+  ✓ nor the deleted items
+  ✓ nor the report templates
+  ✓ they cannot write to the account
+  ✓ they cannot upload a photo
+  ✓ they cannot send a report for approval
+  ✓ they cannot invite a sub of their own
+  ✓ they cannot see billing
+  ✓ and the owner's own state is untouched by all this
+
+--- one account cannot reach another ---
+  ✓ a fresh account sees its own empty team
+  ✓ and cannot delete someone else's member
+  ✓ nor rename them
+  ✓ the member is untouched
+
+--- signed out means signed out ---
+  ✓ no token, no team list
+  ✓ no token, no seats
+  ✓ a made-up join token is refused
+
+103/103 passed
+
+=== billcheck ===
+
+=== Billing, Stripe unconfigured ===
+  ✓ signup succeeds
+  ✓ GET /api/billing 200
+  ✓ reports stripe.configured false
+  ✓ publishable key withheld when unconfigured
+  ✓ subscription block present and empty
+  ✓ uploads allowed
+  ✓ the tiers are exposed
+  ✓ each one carries a service fee and a per-person rate
+  ✓ the rate falls as the fee rises — the whole point of the structure
+  ✓ and the video allowance rises with it
+  ✓ where each one takes over is not sent — it falls out of the fees
+  ✓ there are no per-plan prices any more, because there is no plan to buy
+  ✓ storage price exposed
+  ✓ and the headcount sub accounts come in at
+  ✓ checkout returns 503 when unconfigured
+  ✓ 503 names the missing variables
+  ✓ portal returns 503 when unconfigured
+  ✓ refresh is a no-op when unconfigured
+  ✓ PUT plan is refused, whatever is named
+  ✓ and the refusal carries the real numbers
+  ✓ naming the tier it is already on changes nothing and errors on nothing
+  ✓ the account is where the headcount puts it
+  ✓ PUT card still works locally
+  ✓ a made-up plan is refused too
+  ✓ storage blocks set locally
+  ✓ quota reflects the blocks
+  ✓ usage reports billingConfigured false
+  ✓ usage reports uploads allowed
+  ✓ blob upload allowed with no billing
+  ✓ the quota says it is about video
+  ✓ the photo just uploaded does not count against it
+  ✓ ...it is reported under photos instead
+  ✓ photos carry a fair-use ceiling, far above the plan
+  ✓ a video uploads too
+  ✓ and the video is what moves the quota
+  ✓ the photo count did not move with it
+  ✓ nothing to cancel without a card or a subscription
+  ✓ a card can be put on file in this mode
+  ✓ cancel 200
+  ✓ it reports back as ending
+  ✓ it runs to the end of this month
+  ✓ billing reports it as ending
+  ✓ uploads are untouched
+  ✓ and a photo still goes up
+  ✓ cancelling twice is refused
+  ✓ resume 200
+  ✓ no longer ending
+  ✓ resuming what is not ending is refused
+  ✓ cancel needs a session
+  ✓ webhook 503 when unconfigured
+
+50/50 passed
+
+=== accesscheck ===
+  ✓ owner signs up
+  ✓ two members added
+  ✓ both sign in with their own password
+  ✓ owner saves the account
+
+--- reading: each person gets their own levels ---
+  ✓ the owner sees every job and phase
+  ✓ Dana sees only the job she is on
+  ✓ ...with her Upload and View phases, not the None one
+  ✓ ...and none of the owner-only job's recycle bin
+  ✓ ...but the company settings (templates) as staff
+  ✓ Eli, with nothing set, gets his group's default (Field = Upload) on phase A
+
+--- files follow the same levels ---
+  ✓ Dana can open a photo in her Upload phase
+  ✓ ...and in her View phase
+  ✓ ...not in her None phase
+  ✓ ...not on a job she is not on
+  ✓ ...not from a job she is not on, via the recycle bin
+  ✓ the owner opens all of them
+  ✓ Dana's file list holds only what she can see
+  ✓ a video link token is held to the same files
+
+--- writing: a member changes only what they may ---
+  ✓ Dana's save is accepted
+  ✓ ...and what comes back is still only her view
+  ✓ her photo in the Upload phase is kept
+  ✓ her photo in the View phase is not
+  ✓ the View phase keeps its name
+  ✓ she could not raise her own level
+  ✓ the None phase she could not see is untouched
+  ✓ the job's people list is unchanged
+  ✓ the job she is not on is untouched
+  ✓ the recycle-bin entry she could not see survives
+  ✓ her own new job is kept
+  ✓ emptying her copy does not delete a job she only partly has
+  ✓ ...nor its None phase
+  ✓ ...but does delete the job that is entirely hers
+  ✓ ...and the hidden recycle-bin entry is still there
+  ✓ a whole-document save from a member cannot wipe the account
+
+--- upload links and photos arriving through them ---
+  ✓ Dana can send an upload link for her Upload phase
+  ✓ ...not for her View phase
+  ✓ ...nor for a job she is not on
+  ✓ Dana is handed only the arriving photos for her Upload phase
+  ✓ ...and cannot mark the owner-only job's photos as filed
+  ✓ her list of upload links leaves out the job she is not on
+  ✓ she cannot share a report from a job she is not on
+
+--- subs and the owner are as before ---
+  ✓ sub accounts need the top tier here — skipped (refused as expected)
+  ✓ the owner can still delete any job
+
+43/43 passed
+
+=== memberrulescheck ===
+  ✓ owner signs up
+  ✓ three members sign in
+  ✓ owner saves the account
+
+--- 1 · a person's own None / View beats the group default ---
+  ✓ Fay (Field, own level None) does not get the Field job
+  ✓ ...nor its photos
+  ✓ Val (Field, own level View) sees it
+  ✓ ...but only to look: her added photo is not kept
+  ✓ Val cannot send an upload link for a phase she can only view
+
+--- 2 · the recycle bin is filtered phase by phase ---
+  ✓ Gus sees the deleted job he was on
+  ✓ ...with only the phase he could see
+  ✓ deleted photos: only the one from his Upload phase
+  ✓ a deleted phase he had None on is not shown
+  ✓ files: the General one opens
+  ✓ ...the Restricted one does not
+  ✓ ...nor the one in the deleted None phase
+  ✓ the file list agrees
+  ✓ ...his file list leaves out Restricted and the deleted phase
+  ✓ emptying his bin keeps the deleted job he only partly had
+  ✓ ...with its Restricted phase intact
+  ✓ ...keeps the deleted phase he could not see
+  ✓ ...keeps the Restricted deleted photo
+  ✓ ...and removes the deleted photo from his Upload phase
+  ✓ restoring it brings the job back
+  ✓ ...whole, with the Restricted phase and its photo
+  ✓ ...and takes it out of the bin
+
+--- 3 · report and upload links follow the member's access ---
+  ✓ Gus can share a report from his job
+  ✓ the link serves the photo he may open
+  ✓ ...not a photo from a job he is not on, even if named in the document
+  ✓ ...nor one not in the document at all
+  ✓ the owner shares a report from the owner-only job
+  ✓ ...its document photo is served to the recipient
+  ✓ ...a photo it does not contain is not
+  ✓ Gus's list of links leaves out the owner-only job
+  ✓ ...and he cannot turn that link off
+  ✓ ...so the recipient can still open it
+  ✓ the owner still lists every link
+  ✓ Gus cannot turn off an upload link for a job he is not on
+  ✓ ...it is still live
+  ✓ ...but can turn off one for his own Upload phase
+
+--- 5 · billing stays private ---
+  ✓ the owner's copy of the document carries no billing
+  ✓ nor a member's
+  ✓ a merged save answers without billing
+  ✓ a billing block sent in a save is not stored
+  ✓ the old stored block is left in place, not deleted
+  ✓ a member's billing answer has no card, subscription id or Stripe key
+  ✓ ...but still says whether uploads are open
+
+46/46 passed
+
+=== isolationcheck ===
+  ✓ page boots without script errors
+
+--- A · the next account inherits none of the last one's people ---
+  ✓ company A sees its own people
+  ✓ signing out leaves no roster, team or crew list behind
+  ✓ company B starts with none of A's people (before its team loads)
+  ✓ ...nor after its team loads
+  ✓ a new job in B is seeded with B's owner
+  ✓ ...and nobody from A
+  ✓ a team list for A that arrives after B signs in is dropped
+  ✓ ...and B's seat count is not A's
+
+--- B · billing stays with its own account, and out of the shared document ---
+  ✓ A's billing loads for A
+  ✓ billing details are never put in the shared document
+  ✓ a billing answer for A that arrives after B signs in is dropped
+  ✓ B's save carries nothing of A's billing
+  ✓ a billing block inside a synced document is ignored
+
+--- C · a backup restore started in A never lands in B ---
+  ✓ B's projects are untouched
+  ✓ A's backup file is not queued to upload into B
+  ✓ ...and never sent to B's server
+  ✓ ...nor parked under B's name
+  ✓ B's save does not carry A's job
+  ✓ a restore that stays in the same account still completes
+  ✓ no script errors
+
+21/21 passed
+
+=== memberuicheck ===
+  ✓ page boots without script errors
+
+--- 1 · own None / View survives into new jobs and phases ---
+  ✓ the crew list a new job is seeded from keeps Fay's own level
+  ✓ Fay (Field, own None) gets None on a new job
+  ✓ Val (Field, own View) gets View
+  ✓ Ari (Field, own Upload) gets Upload
+  ✓ Lou, with no level of her own, gets the Field default
+  ✓ ...and the same on a phase added later
+
+--- 4 · a team member is not the owner ---
+  ✓ isOwner() is false for a team member
+  ✓ ...who can still edit company settings the server lets them (templates, folders)
+  ✓ a job where they only View: no editing
+  ✓ ...and no deleting
+  ✓ Upload on one phase: may edit the job (as the server allows)
+  ✓ ...but not delete it (needs Upload on all of it)
+  ✓ Upload on every phase: may delete it
+  ✓ their level on a View phase reads View
+  ✓ canUpload is false on their View phase
+  ✓ ...and true on their Upload phase
+  ✓ the owner is the owner
+  ✓ a sub edits nothing
+  ✓ no script errors
+
+20/20 passed
+
+=== checklistcheck ===
+  ✓ with no phase picked, the checklist offers the phases
+  ✓ ...and the phone picker says Choose…
+after Checklist tab: {"tab":"Checklist","checklist":true,"ws":"list"}
+after picking phase 1: {"tab":"Checklist","checklist":true,"ws":"list"}
+  ✓ picking a phase keeps the checklist
+  ✓ the + Add item button is there
+after adding an item: {"tab":"Checklist","checklist":true,"ws":"list"}
+  ✓ adding an item keeps the checklist
+after picking phase 2: {"tab":"Checklist","checklist":true,"ws":"list"}
+  ✓ switching to another phase keeps the checklist
+  ✓ adding on the second phase keeps the checklist
+  ✓ phase 1 kept its item
+  ✓ phase 2 got an item
+  ✓ the phone phase picker keeps the checklist
+  ✓ no script errors
+11/11
+
+=== growthcheck ===
+  ✓ the model page runs without script errors
+  ✓ the second setup costs $4,947 a month
+  ✓ shrinking signups are no longer reported as never
+  ✓ break-even lands in month 41
+  ✓ ...and is marked as past the 36-month chart
+  ✓ a break-even inside the chart is unchanged
+  ✓ an unreachable target says "not within" the horizon
+  ✓ the break-even table shows month 41 for that setup
+  ✓ ...and no longer says "signups are shrinking"
+
+9/9 passed
+
+=== reliabilitycheck ===
+  ✓ owner signs up
+
+--- there is no separate crew app ---
+  ✓ crew-code sign-in is gone
+  ✓ and so are the crew routes
+
+--- 15 · photos from an upload link are never turned away by the video allowance ---
+  ✓ an upload link is made
+  ✓ a photo batch goes through
+  ✓ and waits to be filed
+
+--- 18 · company settings from two devices both survive ---
+  ✓ a stale save is merged, not overwritten
+  ✓ both templates are kept
+
+--- 11 · the storage clean-up keeps everything still needed ---
+  ✓ the sweep runs
+  ✓ a photo in a project is kept
+  ✓ a photo inside a deleted project in the trash is kept
+  ✓ a photo in a saved report is kept
+  ✓ a photo in a live share link is kept
+  · restore-point check skipped (no /api/snapshots here)
+  ✓ a photo nothing refers to is removed
+
+14/14 passed
+
+=== deletion ===
+PASS owner signup
+PASS member joins
+PASS member self-delete
+PASS deleted member token revoked
+PASS owner account survives
+PASS wrong delete password rejected
+PASS owner self-delete
+PASS deleted owner cannot log in
