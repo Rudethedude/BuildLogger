@@ -45,7 +45,7 @@ async function webhook(type, object, opts = {}) {
 }
 
 (async () => {
-  await mock.listen(4242);
+  await mock.listen(Number(process.env.STRIPE_MOCK_PORT || 4242));   // the server's STRIPE_API_BASE port
 
   console.log('\n=== Stripe configured ===');
   const email = 'stripe' + Date.now() + '@test.local';
